@@ -25,12 +25,23 @@ const MODELS = {
   audio:{id:'lfm3-audio-2b',name:'LFM3-Audio-2B',file:'LFM3-Audio-2B-Q4_K_M.gguf',tier:4,role:'Hears and speaks',tag:'experimental',
     url:'https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF/resolve/39670cb5c42e9c4bfe046519ba7ffbe47f9552ad/LFM3-Audio-2B-Q4_K_M.gguf',
     hash:'9a773289bd321ed879cd3a76545f6aca506e403851a45fb315420aee45625be2',
-    projector:{file:'mmproj-LFM3-Audio-2B-Q4_K_M.gguf',download:'172 MB',
+    projector:{kind:'audio',file:'mmproj-LFM3-Audio-2B-Q4_K_M.gguf',download:'172 MB',
       url:'https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF/resolve/39670cb5c42e9c4bfe046519ba7ffbe47f9552ad/mmproj-LFM3-Audio-2B-Q4_K_M.gguf',
       hash:'1a3a895160aad17c1f52117a6ee4cea8e68988651ea5a33c5b990539e8eae81d'},
+    page:'/talk',pageNote:' Voice conversations: http://127.0.0.1:8080/talk (the browser asks for the microphone).',
     download:'1.3 GB',ram:'4',gpu:'2.7× real time',cpu:'~1× real time',cpuBench:'speech output',
     disk:'At least 2 GB free for the model',diskDetail:'About 1.3 GB to download: the model and its audio projector. Allow extra room for the compiler and, if used, Ubuntu.',
     blurb:'LFM3 with ears and a voice (experimental): transcription and translation in 18 languages, speech output, and voice conversations on the /talk page.'},
+  d1:{id:'d1-2b',name:'d1-2B',file:'d1-2B-Q4_K_M.gguf',tier:4,role:'Decisions · typed answers',tag:'experimental',decision:true,
+    url:'https://huggingface.co/LiquidAI/d1-2B-GGUF/resolve/4a181094d1b6addfaa3a0956f78e7ab2aa406a0c/d1-2B-Q4_K_M.gguf',
+    hash:'adca5789ad30ae6027e8e936749bb9f19673097492ab26fa1c5b69643ca50b4b',
+    projector:{kind:'vision',file:'mmproj-d1-2B-F16.gguf',download:'379 MB',
+      url:'https://huggingface.co/LiquidAI/d1-2B-GGUF/resolve/4a181094d1b6addfaa3a0956f78e7ab2aa406a0c/mmproj-d1-2B-F16.gguf',
+      hash:'c54d0c0cc66c7e5b6b516204cab556e41d1da9e9cd970245a57d7b509af68ab3'},
+    page:'/decide',pageNote:' Ask questions on http://127.0.0.1:8080/decide; a decision model does not chat.',
+    download:'1.5 GB',ram:'4',gpu:'1.4 s',gpuBench:'9 questions, 421 tokens',cpu:'4.5 s',cpuBench:'the same request',
+    disk:'At least 2 GB free for the model',diskDetail:'About 1.5 GB to download: the model and its vision projector. Allow extra room for the compiler and, if used, Ubuntu.',
+    blurb:'A decision model, not a chat (experimental): it reads a text, a JSON record or a photo and answers typed questions in one pass, each with the probability of every answer. Try it on the /decide page.'},
   qwen:{id:'qwen3.6-35b',name:'Qwen3.6-35B-A3B',file:'Qwen3.6-35B-A3B-Q4_K_M.gguf',tier:16,role:'The largest · MoE',tag:'experimental',
     url:'https://huggingface.co/ggml-org/Qwen3.6-35B-A3B-GGUF/resolve/52f9f9b8052fb9c8b69bba4a95eda0f319ac3d2a/Qwen3.6-35B-A3B-Q4_K_M.gguf',
     hash:'f4ffe03c9139e6a905a5d346f77d9fabdd179367c3280dfd005d1e75ca5ed8c8',
@@ -55,7 +66,7 @@ const MODELS = {
 // " -m models/FILE" for a model that is not the engine's default
 const modelArg = (m, windows) => m === MODELS.big ? '' : windows ? ` -m models\\${m.file}` : ` -m models/${m.file}`;
 const downloadFlag = m => m === MODELS.big ? '--download-model' : `--download-model=${m.id}`;
-const talkNote = m => m.projector ? ' Voice conversations: http://127.0.0.1:8080/talk (the browser asks for the microphone).' : '';
+const talkNote = m => m.pageNote || '';
 const icon = name => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
 const escapeHTML = value => value.replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const external = (url, label) => `<a href="${url}" target="_blank" rel="noopener noreferrer">${label} ${icon('external')}</a>`;
@@ -71,10 +82,10 @@ const buildGuide = m => ({
         command:'pacman -S mingw-w64-ucrt-x86_64-gcc', context:'MSYS2 UCRT64 · not PowerShell',
         note:'Already have MSYS2 GCC or Visual Studio/Build Tools MSVC? Skip to step 2. WSL2 is not needed.'},
       {title:'Set up Pithos and its model.', label:'02 / PROGRAM + MODEL',
-        description:`<p><strong>1.</strong> Download and extract the project ZIP. Open <strong>Pithos-main</strong>, type <code>powershell</code> in the address bar, and press Enter.</p><p><strong>2.</strong> Run the commands below. Then download the model${m.saved?`, rename <strong>${m.saved}</strong> to <strong>${m.file}</strong>,`:''} and move <strong>${m.file}</strong>${m.projector?` and its audio projector <strong>${m.projector.file}</strong>`:''} into the <strong>models</strong> folder you just created.</p>`,
+        description:`<p><strong>1.</strong> Download and extract the project ZIP. Open <strong>Pithos-main</strong>, type <code>powershell</code> in the address bar, and press Enter.</p><p><strong>2.</strong> Run the commands below. Then download the model${m.saved?`, rename <strong>${m.saved}</strong> to <strong>${m.file}</strong>,`:''} and move <strong>${m.file}</strong>${m.projector?` and its ${m.projector.kind} projector <strong>${m.projector.file}</strong>`:''} into the <strong>models</strong> folder you just created.</p>`,
         command:'.\\build.cmd\nNew-Item -ItemType Directory -Force models', context:'PowerShell · inside Pithos-main',
         actions:[{url:`${REPO}/archive/refs/heads/main.zip`,label:'Project · ZIP'},{url:m.url,label:`Model · about ${m.projector?'1.1 GB':m.download}`},
-          ...(m.projector?[{url:m.projector.url,label:`Audio projector · ${m.projector.download}`}]:[])],
+          ...(m.projector?[{url:m.projector.url,label:`${m.projector.kind==='audio'?'Audio':'Vision'} projector · ${m.projector.download}`}]:[])],
         note:'Wait for “ok: build\\pithos.exe”. Use the exact GGUF model listed here; other files may not be compatible. The download can take a while.', checkHash:true},
       {title:'Open your first chat.', label:'03 / ALMOST THERE',
         description:'<p>Stay in the project folder in PowerShell. Start Pithos with this command and <strong>keep the terminal open</strong>.</p><p>When the server is ready, open the local address below in your browser.</p>',
@@ -157,7 +168,7 @@ function renderGuide() {
   });
   const panel=document.querySelector('#guide-panel');
   panel.setAttribute('aria-labelledby',`os-${state.os}`);
-  panel.innerHTML=`<span class="step-label">${step.label}</span><h3 class="step-title" tabindex="-1">${step.title}</h3><div class="step-description">${step.description}</div>${step.actions?`<div class="step-actions">${step.actions.map(action=>external(action.url,action.label)).join('')}</div>`:''}${commandBlock(step.command,step.context)}${step.localLink?`<div class="step-actions"><a href="http://127.0.0.1:8080" target="_blank" rel="noopener noreferrer">Open the chat on your PC ${icon('external')}</a></div>`:''}${note(step.note)}${step.checkHash?hashCheck(model):''}${state.step===2&&state.done[state.os].includes(2)?'<div class="guide-finished"><strong>Chat open? Enjoy your workspace!</strong>Next time, just start Pithos from its folder. No new download is needed.</div>':''}`;
+  panel.innerHTML=`<span class="step-label">${step.label}</span><h3 class="step-title" tabindex="-1">${step.title}</h3><div class="step-description">${step.description}</div>${step.actions?`<div class="step-actions">${step.actions.map(action=>external(action.url,action.label)).join('')}</div>`:''}${commandBlock(step.command,step.context)}${step.localLink?`<div class="step-actions"><a href="http://127.0.0.1:8080${model.decision?model.page:''}" target="_blank" rel="noopener noreferrer">${model.decision?'Open the /decide page on your PC':'Open the chat on your PC'} ${icon('external')}</a></div>`:''}${note(step.note)}${step.checkHash?hashCheck(model):''}${state.step===2&&state.done[state.os].includes(2)?'<div class="guide-finished"><strong>Chat open? Enjoy your workspace!</strong>Next time, just start Pithos from its folder. No new download is needed.</div>':''}`;
   document.querySelector('#guide-back').disabled=state.step===0;
   document.querySelector('#guide-next').innerHTML=(state.step===2?'I have opened the chat':'I have completed this step')+icon(state.step===2?'check':'arrow');
   saveState();
@@ -212,7 +223,11 @@ const SHOTS={
   terminal:{src:'assets/pithos-banner.png',width:892,height:424,label:'TERMINAL / ACTUAL STARTUP BANNER',
     alt:'The Pithos terminal agent starting up: the Pandora mark and the PITHOS wordmark in a violet, rose and amber gradient, with the detected system and the agent mode.',
     title:'An engine.<br><em>And a terminal that works.</em>',
-    text:'The terminal agent opens with this banner, then runs commands, edits files, and checks its own work. In safe mode it asks before every action, and it detects Windows or Linux to use the right shell syntax.'}
+    text:'The terminal agent opens with this banner, then runs commands, edits files, and checks its own work. In safe mode it asks before every action, and it detects Windows or Linux to use the right shell syntax.'},
+  decide:{src:'decide-page.png',width:1920,height:1290,label:'/DECIDE / ACTUAL INTERFACE',
+    alt:'The /decide page: a support message as the state, its questions, and the answers with probability bars.',
+    title:'An engine.<br><em>And answers you can weigh.</em>',
+    text:'The /decide page comes with the server: write a state, drop a picture, add typed questions, and read each answer with its probability, the values found marked in the text and the boxes drawn on the photo.'}
 };
 
 function renderMode() {
@@ -222,11 +237,17 @@ function renderMode() {
   document.querySelector('#hero-code').textContent=`${binary} --server${cpu}`;
   document.querySelector('#hero-context').textContent=windows?'WINDOWS / NATIVE':state.os==='wsl'?'UBUNTU / WSL2':'LINUX / LOCAL';
   document.querySelector('#hero-prompt').textContent=windows?'PS>':'$';
-  const config={
+  const m=MODELS[state.model];
+  const config=m.decision?{
+    browser:{title:'Your browser asks the questions.',description:'After setup, start the server and open its /decide page: write a state, add a picture and typed questions, and read every answer with its probability.',command:`${binary} --server${cpu}`,followup:'Then open http://127.0.0.1:8080/decide in your browser.',shot:'decide'},
+    terminal:{title:'One request, from the command line.',description:'Write the state and the questions in a JSON file, in Liquid\'s request format; the answers come back as JSON on standard output.',command:`${binary} --decide request.json${cpu}`,followup:'Pictures can be file paths in "images".',shot:'terminal'},
+    agent:{title:'The agent needs a chat model.',description:'A decision model answers questions; it does not write or run commands. Choose a chat model above for the agent, and keep d1-2B for decisions.',command:`${binary} --server${cpu}`,followup:'Questions: http://127.0.0.1:8080/decide',shot:'terminal'},
+    api:{title:'Connect an application to the engine.',description:'POST /v1/systemone: a state (text, JSON or nothing), optional pictures as data URLs, and named questions, in the format of Liquid\'s API and of llama-server. The engine processes one request at a time.',command:`${binary} --server${cpu}`,followup:'Endpoint: http://127.0.0.1:8080/v1/systemone',shot:'decide'}
+  }[activeMode]:{
     browser:{title:'Your browser becomes your chat.',description:'After setup, start the server and open the local address. Keep the terminal open while you chat.',command:`${binary} --server${cpu}`,followup:'Then open http://127.0.0.1:8080 in your browser.',shot:'pandora'},
     terminal:{title:'Ask and answer, right in your terminal.',description:'Start a text conversation in the terminal. For a single answer, use -p followed by your question.',command:`${binary}${cpu}`,followup:'Press Ctrl+C to end the session.',shot:'terminal'},
     agent:{title:'Practical help for your projects.',description:'The agent can work with files and commands. In safe mode, you approve actions. For another project, set the model path with -m. The README has examples.',command:`${binary} --agent${cpu}`,followup:'The agent works in the folder where you start it.',shot:'terminal'},
-    api:{title:'Connect an application to the engine.',description:`Use /v1/chat/completions or /v1/completions through the local HTTP server.${MODELS[state.model].projector?' With LFM3-Audio, also /v1/audio/transcriptions, /v1/audio/translations and /v1/audio/speech.':''} These are OpenAI-compatible inference endpoints; the engine processes one inference request at a time.`,command:`${binary} --server${cpu}`,followup:'API base URL: http://127.0.0.1:8080/v1',shot:'pandora'}
+    api:{title:'Connect an application to the engine.',description:`Use /v1/chat/completions or /v1/completions through the local HTTP server.${m.projector?' With LFM3-Audio, also /v1/audio/transcriptions, /v1/audio/translations and /v1/audio/speech.':''} These are OpenAI-compatible inference endpoints; the engine processes one inference request at a time.`,command:`${binary} --server${cpu}`,followup:'API base URL: http://127.0.0.1:8080/v1',shot:'pandora'}
   }[activeMode];
   document.querySelectorAll('[data-mode]').forEach(button=>{const selected=button.dataset.mode===activeMode;button.classList.toggle('is-selected',selected);button.setAttribute('aria-selected',String(selected));button.tabIndex=selected?0:-1;});
   document.querySelector('#mode-panel').setAttribute('aria-labelledby',`mode-${activeMode}`);
