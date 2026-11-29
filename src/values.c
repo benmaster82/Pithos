@@ -1083,7 +1083,8 @@ static int word_date_at(const U *u, int i) {
 
 static int iso_date(int y, int m, int dd, char *out, int outlen) {
     if (!valid_date(y, m, dd)) return 0;
-    snprintf(out, (size_t)outlen, "%04d-%02d-%02d", y, m, dd);
+    /* the ranges spelled out (valid_date checked them) so that gcc sees the 10 characters */
+    snprintf(out, (size_t)outlen, "%04u-%02u-%02u", (unsigned)y % 10000u, (unsigned)m % 100u, (unsigned)dd % 100u);
     return 1;
 }
 
