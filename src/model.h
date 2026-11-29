@@ -174,8 +174,11 @@ int ctx_forward_embd(Context *c, const float *x, int n, float *hidden);
 /* A d1 decision pass (CPU) from an empty context over n tokens in one chunk (n <= n_batch):
  * grp[t] is -1 on the state, else the token's question (its tokens contiguous). On full-attention
  * layers a state token sees every token, a question token the state and its own question; the
- * other layers stay causal. logits[nr][n_vocab] receives the rows' logits. 0 if n does not fit. */
-int ctx_decide(Context *c, const int *tokens, int n, const int *grp, const int *rows, int nr, float *logits);
+ * other layers stay causal. logits[nr][n_vocab] receives the rows' logits; hidden[nh][dim] the
+ * hidden states of the positions hrows after the final norm, and keys those of positions
+ * [0, n_keys) ([n_keys][dim], a pointer read's keys). 0 if n does not fit. */
+int ctx_decide(Context *c, const int *tokens, int n, const int *grp, const int *rows, int nr, float *logits,
+               const int *hrows, int nh, float *hidden, int n_keys, float *keys);
 /* The last token's hidden state after the final norm ([dim]), as the logits of the last
  * ctx_forward were computed from it; NULL if that pass ran on OpenCL's decode path, which keeps
  * it on the device. */

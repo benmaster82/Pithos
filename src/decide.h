@@ -10,7 +10,9 @@
 #define DECIDE_SET_SIZE 16      /* questions read together after their state (d1_set_size) */
 
 /* A request {"state": text or any JSON value or null, "questions": {name: question}}, the
- * questions noul, choice and score (Liquid's schema). out receives
+ * questions noul, choice (also multiple), score, and the typed text, number and date read from the
+ * state, a number with a "range" estimated (Liquid's schema; box and boxes, which read a picture,
+ * are refused). out receives
  * {"answers": {name: answer}, "usage": {"input_tokens": n, "output_tokens": 0}}.
  * set_size: questions packed after one state (1: each question its own pass, as llama.cpp reads
  * them). Returns 1, or 0 with err: a request to change (bad), or a sequence longer than the batch. */

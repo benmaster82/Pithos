@@ -2612,7 +2612,8 @@ void ctx_matmul(Context *c, const Mat *w, const float *x, int n, float *out) {
     aligned_free(q);
 }
 
-int ctx_decide(Context *c, const int *tokens, int n, const int *grp, const int *rows, int nr, float *logits) {
+int ctx_decide(Context *c, const int *tokens, int n, const int *grp, const int *rows, int nr, float *logits,
+               const int *hrows, int nh, float *hidden, int n_keys, float *keys) {
     const Model *m = c->m;
     const int D = m->dim;
     if (n < 1 || n > c->n_batch || n > c->n_ctx || m->ik) return 0;
@@ -2644,6 +2645,10 @@ int ctx_decide(Context *c, const int *tokens, int n, const int *grp, const int *
     c->kv_cpu_n = c->pos;
     c->kv_gpu_n = 0;
     c->conv_gpu_ok = 0;
+    for (int i = 0; i < nh; i++) rmsnorm(hidden + (size_t)i * D, c->x + (size_t)hrows[i] * D, m->final_norm, D, m->eps);
+    for (int t = 0; keys && t < n_keys && t < n; t++)
+        rmsnorm(keys + (size_t)t * D, c->x + (size_t)t * D, m->final_norm, D, m->eps);
+    if (nr < 1) return 1;
     for (int i = 0; i < nr; i++) rmsnorm(c->h + (size_t)i * D, c->x + (size_t)rows[i] * D, m->final_norm, D, m->eps);
     job_clear(c);
     if (m->output.type == GGML_F32 || m->output.type == GGML_F16) {
