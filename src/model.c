@@ -2635,16 +2635,32 @@ int ctx_decide(Context *c, const int *tokens, int n, const int *grp, const int *
     c->see_lo = see + n;
     c->see_hi = see + 2 * n;
     c->hidden_ok = 0;
-    sync_to_cpu(c, 0);
     for (int t = 0; t < n; t++) token_row(c, tokens[t], c->x + (size_t)t * D);
-    run_layers(c, n);
+    int on_gpu = 0;
+    if (c->vk_dense) {   /* the whole pass on the Vulkan GPU, its attention kernel reading the same ranges */
+        const int hd = m->head_dim;
+        float *rope = c->rope, *rope_swa = c->rope + (size_t)n * hd;
+        for (int t = 0; t < n; t++) rope_tables(c, t, rope + (size_t)t * hd, rope_swa + (size_t)t * hd);
+        vk_dense_conv(c->vk, c->conv, 1);   /* an empty state */
+        on_gpu = vk_dense_decide(c->vk, c->x, n, rope, m->swa_window > 0 ? rope_swa : NULL, see, c->x);
+        if (!on_gpu) {   /* the GPU failed: the CPU from here on */
+            c->vk_dense = 0;
+            c->gpu_lost = 1;
+            for (int t = 0; t < n; t++) token_row(c, tokens[t], c->x + (size_t)t * D);
+        }
+    }
+    if (!on_gpu) {
+        sync_to_cpu(c, 0);
+        run_layers(c, n);
+    }
     c->see_a = c->see_lo = c->see_hi = NULL;
     free(see);
     c->pos = n;
     c->tok_counter += (uint32_t)n;
-    c->kv_cpu_n = c->pos;
-    c->kv_gpu_n = 0;
-    c->conv_gpu_ok = 0;
+    c->kv_cpu_n = on_gpu ? 0 : c->pos;
+    c->kv_gpu_n = on_gpu ? c->pos : 0;
+    c->conv_gpu_ok = on_gpu;
+    c->conv_cpu_ok = !on_gpu;
     for (int i = 0; i < nh; i++) rmsnorm(hidden + (size_t)i * D, c->x + (size_t)hrows[i] * D, m->final_norm, D, m->eps);
     for (int t = 0; keys && t < n_keys && t < n; t++)
         rmsnorm(keys + (size_t)t * D, c->x + (size_t)t * D, m->final_norm, D, m->eps);

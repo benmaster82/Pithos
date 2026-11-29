@@ -44,7 +44,7 @@ for %%e in (mm_q4_K mm_q6_K mm_q8_0 mv_q4_K mv_q6_K mv_q8_0) do (
     type %TEMP%\pithos_vk_%%e.h >> %OUT%
     del %TEMP%\pithos_vk_%%e.h
 )
-for %%e in (resid_norm quant silu_quant shortconv attn_prep attention conv_chunk conv_state attn_chunk moe_resid delta_conv delta_rec qattn_prep qattn router moe_combine ik_mix ik_norm ik_ctl ik_add ik_conv ik_prep ik_attn ik_situ) do (
+for %%e in (resid_norm quant silu_quant shortconv attn_prep attention conv_chunk conv_state attn_chunk moe_resid delta_conv delta_rec qattn_prep qattn router moe_combine ik_mix ik_norm ik_ctl ik_add ik_conv ik_prep ik_attn ik_situ attn_tile) do (
     "%DXC%" %OPT% -E %%e -Vn g_vk_%%e -Fh %TEMP%\pithos_vk_%%e.h src\kernels_dx_token.hlsl >nul || goto fail
     type %TEMP%\pithos_vk_%%e.h >> %OUT%
     del %TEMP%\pithos_vk_%%e.h

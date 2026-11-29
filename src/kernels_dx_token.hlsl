@@ -281,7 +281,21 @@ void conv_state(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
 void attn_chunk(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
     const uint hd = C0.x, half = hd / 2, h = gid.x, t = gid.y, kh = h / C2.z, kvd = C1.z, nh = C2.w, D = C3.y;
     // C1.w > 0: bidirectional, every token sees the C1.w positions of the chunk (the LFM3-Audio depth decoder)
-    const uint npos = C1.w ? C1.w : C2.x + t + 1, j0 = C2.y && npos > C2.y ? npos - C2.y : 0;
+    uint npos = C1.w ? C1.w : C2.x + t + 1, j0 = C2.y && npos > C2.y ? npos - C2.y : 0;
+#ifdef PITHOS_VK
+    // C3.z != NONE: a d1 decision pass's set mask over its C3.w tokens (IN at C3.z: [n] a, [n] lo,
+    // [n] hi): this token reads the positions [0, a) then [lo, hi), as indices 0 .. npos - 1
+    uint sa = 0xffffffff, slo = 0;
+    if (C3.z != NONE) {
+        sa = IN.Load(C3.z + 4 * t);
+        slo = IN.Load(C3.z + 4 * (C3.w + t));
+        npos = sa + IN.Load(C3.z + 4 * (2 * C3.w + t)) - slo;
+        j0 = 0;
+    }
+#define SET_POS(i) ((i) < sa ? (i) : slo + ((i) - sa))
+#else
+#define SET_POS(i) (i)
+#endif
     const uint kb = C1.x + 2 * kh * hd, vb = C1.y + 2 * kh * hd;
     const float scale = asfloat(C3.x);
     for (uint i = li; i < hd; i += 256) hs[i] = ldu(C0.y + 4 * (t * (D + 2 * kvd) + h * hd + i));
@@ -290,7 +304,7 @@ void attn_chunk(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
     float mx = -1e30, sum = 0;
     float2 acc = 0;
     for (uint base = j0; base < npos; base += 256) {
-        const uint j = min(base + li, npos - 1);    // past the end: a valid row, ignored
+        const uint j = SET_POS(min(base + li, npos - 1));    // past the end: a valid row, ignored
         const uint ko = kb + 2 * j * kvd;
         float d = 0;
         for (uint q = 0; q < half; q++) {
@@ -305,12 +319,13 @@ void attn_chunk(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
         acc *= corr;
         const uint cnt = min(256u, npos - base);
         for (uint jv = sl; jv < cnt; jv += slices) {
-            const uint w2 = KV.Load(vb + 2 * (base + jv) * kvd + 4 * p);
+            const uint w2 = KV.Load(vb + 2 * SET_POS(base + jv) * kvd + 4 * p);
             acc += gp[jv] * float2(f16tof32(w2), f16tof32(w2 >> 16));
         }
         mx = m2;
         GroupMemoryBarrierWithGroupSync();      // gp is rewritten by the next tile
     }
+#undef SET_POS
     g2[li] = acc;
     GroupMemoryBarrierWithGroupSync();
     if (sl == 0) {
@@ -897,5 +912,94 @@ void ik_situ(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
         v = b * tanh(g / b) / (1 + exp(-g)) * (lb > 0 ? lb * tanh(u / lb) : u);
     }
     quant_block(li, v, C0.z + (a * (FP / 256) + gid.x) * Q8_BYTES);
+}
+#endif
+
+#ifdef PITHOS_VK
+// ---------------------------------------------------------------- d1 decision passes (Vulkan only)
+//
+// attn_chunk for a tile of 16 tokens of one q head: the keys they read pass through shared memory
+// in blocks of 32 (each read once for the tile, not once a token), a running softmax per token,
+// each token taking only the positions of its set mask (IN at C3.z: [n] a, [n] lo, [n] hi: the
+// positions [0, a) and [lo, hi)). hd 128. Groups: q heads, tiles of 16 tokens.
+// C0: hd, qkv, gate (or NONE), out   C1: k cache of this layer, v cache, kvd
+// C2.z: q heads per kv head, C2.w: n_head   C3: 1/sqrt(hd), dim, the mask, n
+groupshared float tq[16][128];
+groupshared float tk[32][129];      // padded: the score loop reads a column across rows
+groupshared float tv[32][128];
+groupshared float tp[16][32];
+groupshared float trm[16], trs[16], trc[16];
+groupshared uint tra[16], trl[16], trh[16];
+
+[numthreads(256, 1, 1)]
+void attn_tile(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
+    const uint hd = C0.x, h = gid.x, t0 = gid.y * 16, n = C3.w, kh = h / C2.z, kvd = C1.z, nh = C2.w, D = C3.y;
+    const uint kb = C1.x + 2 * kh * hd, vb = C1.y + 2 * kh * hd, mo = C3.z;
+    const float scale = asfloat(C3.x);
+    for (uint i = li; i < 16 * 128; i += 256) {
+        const uint r = i / 128, d = i % 128, t = min(t0 + r, n - 1);
+        tq[r][d] = ldu(C0.y + 4 * (t * (D + 2 * kvd) + h * hd + d));
+    }
+    if (li < 16) {
+        const uint t = min(t0 + li, n - 1);
+        tra[li] = IN.Load(mo + 4 * t);
+        trl[li] = IN.Load(mo + 4 * (n + t));
+        trh[li] = IN.Load(mo + 4 * (2 * n + t));
+        trm[li] = -1e30;
+        trs[li] = 0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint end = 0;   // the tile's last position read, plus one
+    for (uint r0 = 0; r0 < 16; r0++) end = max(end, max(tra[r0], trh[r0]));
+    const uint row = li / 16, d0 = (li % 16) * 8;
+    float acc[8];
+    [unroll] for (uint k0 = 0; k0 < 8; k0++) acc[k0] = 0;
+    for (uint base = 0; base < end; base += 32) {
+        for (uint i2 = li; i2 < 32 * 64; i2 += 256) {
+            const uint jr = i2 / 64, q = i2 % 64, j = min(base + jr, end - 1);
+            const uint wk = KV.Load(kb + 2 * j * kvd + 4 * q), wv = KV.Load(vb + 2 * j * kvd + 4 * q);
+            tk[jr][2 * q] = f16tof32(wk);
+            tk[jr][2 * q + 1] = f16tof32(wk >> 16);
+            tv[jr][2 * q] = f16tof32(wv);
+            tv[jr][2 * q + 1] = f16tof32(wv >> 16);
+        }
+        GroupMemoryBarrierWithGroupSync();
+        for (uint i3 = li; i3 < 16 * 32; i3 += 256) {
+            const uint r = i3 / 32, jj = i3 % 32, j = base + jj;
+            float d = 0;
+            for (uint q2 = 0; q2 < 128; q2++) d += tq[r][q2] * tk[jj][q2];
+            const bool seen = j < end && (j < tra[r] || (j >= trl[r] && j < trh[r]));
+            tp[r][jj] = seen ? d * scale : -1e30;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if (li < 16) {   // the running softmax of each token
+            float m = trm[li];
+            for (uint j2 = 0; j2 < 32; j2++) m = max(m, tp[li][j2]);
+            const float c = exp(trm[li] - m);
+            float s = trs[li] * c;
+            for (uint j3 = 0; j3 < 32; j3++) {
+                const float e = tp[li][j3] > -1e29 ? exp(tp[li][j3] - m) : 0;
+                tp[li][j3] = e;
+                s += e;
+            }
+            trm[li] = m;
+            trs[li] = s;
+            trc[li] = c;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        const float c2 = trc[row];
+        [unroll] for (uint k1 = 0; k1 < 8; k1++) acc[k1] *= c2;
+        for (uint j4 = 0; j4 < 32; j4++) {
+            const float p = tp[row][j4];
+            [unroll] for (uint k2 = 0; k2 < 8; k2++) acc[k2] += p * tv[j4][d0 + k2];
+        }
+        GroupMemoryBarrierWithGroupSync();   // the next block rewrites tk, tv, tp
+    }
+    const uint t2 = t0 + row;
+    if (t2 < n) {
+        float inv = 1 / trs[row];
+        if (C0.z != NONE) inv /= 1 + exp(-ldu(C0.z + 4 * (t2 * nh + h)));
+        [unroll] for (uint k3 = 0; k3 < 8; k3++) stu(C0.w + 4 * (t2 * D + h * hd + d0 + k3), acc[k3] * inv);
+    }
 }
 #endif

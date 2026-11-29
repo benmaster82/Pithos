@@ -37,6 +37,11 @@ int vk_dense_forward(Vulkan *v, const float *x, int n, const float *rope_cs, con
     (void)v; (void)x; (void)n; (void)rope_cs; (void)rope_swa; (void)pos0; (void)logits;
     return 0;
 }
+int vk_dense_decide(Vulkan *v, const float *x, int n, const float *rope_cs, const float *rope_swa, const int *see,
+                    float *x_out) {
+    (void)v; (void)x; (void)n; (void)rope_cs; (void)rope_swa; (void)see; (void)x_out;
+    return 0;
+}
 void vk_dense_kv(Vulkan *v, uint16_t *kc, uint16_t *vc, int r0, int r1, int to_gpu) {
     (void)v; (void)kc; (void)vc; (void)r0; (void)r1; (void)to_gpu;
 }
@@ -411,7 +416,7 @@ enum { K_Q4_K, K_Q6_K, K_Q8_0, N_KERNELS };
 #define K_Q2 (N_KERNELS + 2)   /* and for Q2_0 ones (pso_q2x) */
 enum { T_RESID, T_QUANT, T_SILU, T_CONV, T_PREP, T_ATTN, T_CONV_CHUNK, T_CONV_STATE, T_ATTN_CHUNK,
        T_MOE_RESID, T_DCONV, T_DREC, T_QPREP, T_QATTN, T_ROUTER, T_COMBINE,
-       T_IK_MIX, T_IK_NORM, T_IK_CTL, T_IK_ADD, T_IK_CONV, T_IK_PREP, T_IK_ATTN, T_IK_SITU, N_TOKEN_KERNELS };   /* kernels_dx_token.hlsl */
+       T_IK_MIX, T_IK_NORM, T_IK_CTL, T_IK_ADD, T_IK_CONV, T_IK_PREP, T_IK_ATTN, T_IK_SITU, T_ATTN_TILE, N_TOKEN_KERNELS };   /* kernels_dx_token.hlsl */
 enum { B_U0 = 0, B_U1 = 1, B_U2 = 2, B_T0 = 8, B_T1 = 9, B_CONST = 16 };   /* descriptor bindings */
 
 typedef struct {
@@ -778,6 +783,7 @@ static int create_pipelines(Vulkan *v) {
         {g_vk_ik_ctl, sizeof(g_vk_ik_ctl), "ik_ctl"}, {g_vk_ik_add, sizeof(g_vk_ik_add), "ik_add"},
         {g_vk_ik_conv, sizeof(g_vk_ik_conv), "ik_conv"}, {g_vk_ik_prep, sizeof(g_vk_ik_prep), "ik_prep"},
         {g_vk_ik_attn, sizeof(g_vk_ik_attn), "ik_attn"}, {g_vk_ik_situ, sizeof(g_vk_ik_situ), "ik_situ"},
+        {g_vk_attn_tile, sizeof(g_vk_attn_tile), "attn_tile"},
         {g_vk_mvx_q4_K, sizeof(g_vk_mvx_q4_K), "mv_q4_K"}, {g_vk_mvx_q6_K, sizeof(g_vk_mvx_q6_K), "mv_q6_K"},
         {g_vk_mvx_q8_0, sizeof(g_vk_mvx_q8_0), "mv_q8_0"},
         {g_vk_mvx_nvfp4, sizeof(g_vk_mvx_nvfp4), "mv_nvfp4"}, {g_vk_mvx_iq, sizeof(g_vk_mvx_iq), "mv_iq"},
@@ -1516,7 +1522,7 @@ int vk_dense_init(Vulkan *v, const Model *m, int n_ctx, int n_batch, char *info,
     }
     ok = vbuf_create(v, &t->scratch, top, HOST_NONE) && vbuf_create(v, &t->kv, kv_bytes, HOST_NONE) &&
          vbuf_create(v, &t->cs, cs_bytes ? cs_bytes : 256, HOST_NONE) && vbuf_create(v, &t->sw, len * 4, HOST_NONE) &&
-         vbuf_create(v, &t->in, B * (size_t)(D + 2 * hd) * 4, HOST_UPLOAD) &&
+         vbuf_create(v, &t->in, B * (size_t)(D + 2 * hd + 3) * 4, HOST_UPLOAD) &&   /* + a decision pass's key ranges */
          vbuf_create(v, &t->lrb, (size_t)(m->n_vocab + D) * 4, HOST_READBACK) && vbuf_reserve(v, &v->up, len * 4, HOST_UPLOAD);
     if (ok) {
         memcpy(v->up.map, sw, len * 4);
@@ -2747,6 +2753,9 @@ void vk_dense_set_moe(Vulkan *v, VkMoeFn fn, void *arg) {
     }
 }
 
+static int dense_pass(Vulkan *v, const float *x, int n, const float *rope_cs, const float *rope_swa, int pos0,
+                      const int *see);
+
 int vk_dense_forward(Vulkan *v, const float *x, int n, const float *rope_cs, const float *rope_swa, int pos0,
                      float *logits, float *x_last) {
     VDense *t = v ? v->dense : NULL;
@@ -2759,18 +2768,53 @@ int vk_dense_forward(Vulkan *v, const float *x, int n, const float *rope_cs, con
     }
     if (t->hybrid) return hybrid_forward(v, x, n, rope_cs, pos0, logits, x_last);
     if (t->ik) return ik_forward(v, x, n, pos0, logits);
+    return finish_pass(v, dense_pass(v, x, n, rope_cs, rope_swa, pos0, NULL), n, logits, x_last);
+}
+
+int vk_dense_decide(Vulkan *v, const float *x, int n, const float *rope_cs, const float *rope_swa, const int *see,
+                    float *x_out) {
+    VDense *t = v ? v->dense : NULL;
+    if (!t || v->broken || t->hybrid || t->ik || n < 2 || n > t->B || n > t->n_ctx) return 0;
+    const size_t bytes = (size_t)n * t->D * 4;
+    if (!vbuf_reserve(v, &v->rb, bytes, HOST_READBACK)) return 0;
+    v->prof_on = 1;
+    v->prof_passes += v->prof;
+    int ok = dense_pass(v, x, n, rope_cs, rope_swa, 0, see);
+    v->tag = "readback";
+    if (ok) {   /* every row's residual stream */
+        barrier(v, PS_COMPUTE, AC_SHADER_WRITE, PS_TRANSFER, AC_TRANSFER_READ);
+        copy(v, &v->rb, 0, &t->scratch, t->o_x, bytes);
+        barrier(v, PS_TRANSFER, AC_TRANSFER_WRITE, PS_HOST, AC_HOST_READ);
+    }
+    if (!submit(v) || !ok) {
+        v->broken = 1;
+        fprintf(stderr, "Vulkan: the GPU stopped responding\n");
+        return 0;
+    }
+    memcpy(x_out, v->rb.map, bytes);
+    return 1;
+}
+
+/* the layers of a dense pass over n tokens from position pos0, recorded (not submitted); see: a
+ * decision pass's key ranges ([3][n], vk_dense_decide), else NULL */
+static int dense_pass(Vulkan *v, const float *x, int n, const float *rope_cs, const float *rope_swa, int pos0,
+                      const int *see) {
+    VDense *t = v->dense;
     const Model *m = t->m;
     const int D = t->D, hd = t->hd, kvd = t->kvd, qkvw = D + 2 * kvd;
     const uint32_t nb = (uint32_t)(D / QK_K), un = (uint32_t)n;
     memcpy(t->in.map, x, sizeof(float) * (size_t)n * D);
     memcpy(t->in.map + 4 * (size_t)n * D, rope_cs, sizeof(float) * (size_t)n * hd);
     if (rope_swa) memcpy(t->in.map + 4 * (size_t)n * (D + hd), rope_swa, sizeof(float) * (size_t)n * hd);
+    const uint32_t see_off = see ? (uint32_t)(4 * (size_t)n * (D + 2 * hd)) : NONE_OFF;
+    if (see) memcpy(t->in.map + see_off, see, sizeof(int) * 3 * (size_t)n);
 
     int ok = tok_resid(v, 0, NONE_OFF, t->layers[0].attn_norm, n);
     for (int l = 0; l < m->n_layer && ok; l++) {
         const Layer *L = &m->layers[l];
         const VLayer *X = &t->layers[l];
         if (L->is_attn) {
+            v->tag = "a.qkv";
             ok = tok_mm(v, X->wq, t->o_hq, t->o_big, n, qkvw) && tok_mm(v, X->wk, t->o_hq, t->o_big + 4 * (size_t)D, n, qkvw) &&
                  tok_mm(v, X->wv, t->o_hq, t->o_big + 4 * (size_t)(D + kvd), n, qkvw) &&
                  (!X->gate || tok_mm(v, X->gate, t->o_hq, t->o_gate, n, t->nh));
@@ -2792,12 +2836,19 @@ int vk_dense_forward(Vulkan *v, const float *x, int n, const float *rope_cs, con
                 const uint32_t ca[16] = {(uint32_t)hd, (uint32_t)t->o_big, gate, (uint32_t)t->o_tmp,
                                          (uint32_t)kbase, (uint32_t)(t->kv_half + kbase), (uint32_t)kvd, 0,
                                          (uint32_t)pos0, (uint32_t)(L->is_swa && m->swa_window > 0 ? m->swa_window : 0),
-                                         (uint32_t)(t->nh / t->nkv), (uint32_t)t->nh, scale, (uint32_t)D};
-                ok = ok && tok_run(v, T_ATTN_CHUNK, ca, (uint32_t)t->nh, un);
+                                         (uint32_t)(t->nh / t->nkv), (uint32_t)t->nh, scale, (uint32_t)D,
+                                         L->is_swa ? NONE_OFF : see_off, un};
+                v->tag = L->is_swa ? "a.attn.swa" : "a.attn";
+                if (see && !L->is_swa && hd == 128)   /* a decision pass: 16 tokens a group share the keys they read */
+                    ok = ok && tok_run(v, T_ATTN_TILE, ca, (uint32_t)t->nh, (un + 15) / 16);
+                else
+                    ok = ok && tok_run(v, T_ATTN_CHUNK, ca, (uint32_t)t->nh, un);
             }
+            v->tag = "a.out";
             const uint32_t cq[16] = {(uint32_t)t->o_tmp, (uint32_t)t->o_hq, (uint32_t)D * 4, nb * Q8_BYTES};
             ok = ok && tok_run(v, T_QUANT, cq, nb, un) && tok_mm(v, X->wo, t->o_hq, t->o_out, n, D);
         } else {
+            v->tag = "conv";
             ok = tok_mm(v, X->in_proj, t->o_hq, t->o_big, n, 3 * D);
             compute_barrier(v);
             const uint32_t state = (uint32_t)((size_t)L->conv_idx * (size_t)(t->lc - 1) * (size_t)D * 4);
@@ -2811,6 +2862,7 @@ int vk_dense_forward(Vulkan *v, const float *x, int n, const float *rope_cs, con
             ok = ok && tok_mm(v, X->out_proj, t->o_hq, t->o_out, n, D);
         }
         compute_barrier(v);
+        v->tag = "ffn";
         ok = ok && tok_resid(v, 1, X->post_op, X->ffn_norm, n);
         const int F = X->w_gate->rows;
         ok = ok && tok_mm(v, X->w_gate, t->o_hq, t->o_fg, n, F) && tok_mm(v, X->w_up, t->o_hq, t->o_fu, n, F);
@@ -2820,7 +2872,7 @@ int vk_dense_forward(Vulkan *v, const float *x, int n, const float *rope_cs, con
         compute_barrier(v);
         ok = ok && tok_resid(v, 1, X->post_ffn, l + 1 < m->n_layer ? t->layers[l + 1].attn_norm : t->final_norm, n);
     }
-    return finish_pass(v, ok, n, logits, x_last);
+    return ok;
 }
 
 void vk_dense_kv(Vulkan *v, uint16_t *kc, uint16_t *vc, int r0, int r1, int to_gpu) {

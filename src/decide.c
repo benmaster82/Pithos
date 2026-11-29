@@ -495,7 +495,7 @@ static int read_question(const Tokenizer *tk, Question *q, char *err, int errlen
                 for (int i = 0; i < q->size; i++) {
                     char d[12];
                     snprintf(d, sizeof(d), "%d", i);
-                    snprintf(q->code[i], 8, "%s", d);
+                    snprintf(q->code[i], 8, "%.7s", d);
                     const char *dp = d;
                     q->nid[i] = forms(tk, &dp, 1, q->ids + i * 4, 0);
                 }

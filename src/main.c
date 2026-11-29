@@ -1097,12 +1097,9 @@ static int real_main(int argc, char **argv) {
                     a.model);
             return 1;
         }
-        /* a state and its questions are read in one chunk, on the CPU */
+        /* a state and its questions are read in one chunk */
         if (!a.ctx_set) a.n_ctx = a.server ? 8192 : 4096;
         a.n_batch = a.n_ctx;
-        if (a.gpu_auto || a.gpu_use) fprintf(stderr, "GPU: off, decision models run on the CPU\n");
-        a.gpu_auto = a.gpu_use = 0;
-        a.gpu_device = a.vk_device = -1;
     }
     if (a.n_ctx > m.n_ctx_train) a.n_ctx = m.n_ctx_train;
     if (si.avail_ram && m.gguf.mf.size > si.avail_ram)
@@ -1113,9 +1110,12 @@ static int real_main(int argc, char **argv) {
         fprintf(stderr, "mlock: %s\n", ok ? "ok" : "failed (continuing without it)");
     }
 
-    int ik_auto = 0;   /* Inkling 2 runs on Vulkan only: --gpu auto takes a discrete NVIDIA GPU, as for dense models */
-    if (m.ik && (a.gpu_auto || a.gpu_use)) {
-        if (a.gpu_use & (USE_CL | USE_DX)) fprintf(stderr, "GPU: Inkling 2 runs on Vulkan only (not OpenCL / Direct3D 12)\n");
+    /* Inkling 2 and the decision models (their attention mask) run on Vulkan only: --gpu auto takes
+     * a discrete NVIDIA GPU, as for dense models */
+    int ik_auto = 0;
+    if ((m.ik || m.decision) && (a.gpu_auto || a.gpu_use)) {
+        if (!a.gpu_auto && (a.gpu_use & (USE_CL | USE_DX)))
+            fprintf(stderr, "GPU: %s runs on Vulkan only (not OpenCL / Direct3D 12)\n", m.ik ? "Inkling 2" : "a decision model");
         ik_auto = a.gpu_auto && a.gpu_device < 0;
         a.gpu_auto = 0;
         a.gpu_use = USE_VK;

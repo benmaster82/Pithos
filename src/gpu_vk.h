@@ -47,6 +47,12 @@ int  vk_dense_init(Vulkan *v, const Model *m, int n_ctx, int n_batch, char *info
  * residual stream before the final norm [dim]. Returns 0 if the GPU failed. */
 int  vk_dense_forward(Vulkan *v, const float *x, int n, const float *rope_cs, const float *rope_swa, int pos0,
                       float *logits, float *x_last);
+/* A d1 decision pass over n tokens from an empty context (pos0 0), the full-attention layers
+ * reading per token the key positions [0, see[t]) and [see[n + t], see[2n + t]) (ctx_decide's set
+ * mask); x_out receives every row's residual stream after the last layer [n][dim]. 0 if the GPU
+ * failed or does not run the whole pass of this model. */
+int  vk_dense_decide(Vulkan *v, const float *x, int n, const float *rope_cs, const float *rope_swa, const int *see,
+                     float *x_out);
 /* qwen35moe runs the same way, except for the routed experts: at every layer the GPU stops and
  * fn gets the normalized rows h [n][dim] of the pass's tokens and their router logits lg
  * [n][n_expert + 1] (the last one: the shared expert's gate input . h); for a single token, pred
