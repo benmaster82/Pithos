@@ -265,6 +265,7 @@ typedef struct {
     int bw, bh;           /* blocks across and down, a whole number of MCUs */
     int dw, dh;           /* the downsampled size libjpeg reads (ceil(image * h / hmax)) */
     uint8_t *plane;       /* [bh * 8][bw * 8] */
+    int16_t *coef;        /* progressive: [bh][bw][64] in natural order, until every scan is in */
     int pred;
 } JComp;
 
@@ -276,6 +277,7 @@ typedef struct {
     JHuff dc[4], ac[4];
     JComp c[4];
     int nc, w, h, hmax, vmax, restart, adobe, transform;
+    int progressive, eobrun;
 } Jpeg;
 
 static const uint8_t ZIGZAG[64] = { 0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48,
@@ -444,6 +446,114 @@ static void jrestart(Jpeg *j) {
     j->marker = 0;
 }
 
+/* ------------------------------------------------------------------ progressive scans (jdphuff.c) */
+
+/* one block of a progressive scan: spectral band [ss, se], successive approximation ah / al */
+static void prog_block(Jpeg *j, JComp *c, int16_t *b, int ss, int se, int ah, int al) {
+    if (ss == 0) {   /* DC */
+        if (!ah) {
+            const int s = jdecode(j, &j->dc[c->td]);
+            c->pred += extend(jbits(j, s), s);
+            b[0] = (int16_t)(c->pred * (1 << al));
+        } else if (jbit(j)) b[0] = (int16_t)(b[0] | (1 << al));
+        return;
+    }
+    const JHuff *ac = &j->ac[c->ta];
+    if (!ah) {   /* AC, first pass */
+        if (j->eobrun > 0) { j->eobrun--; return; }
+        for (int k = ss; k <= se; k++) {
+            const int rs = jdecode(j, ac), r = rs >> 4, s = rs & 15;
+            if (s) {
+                k += r;
+                if (k > 63) break;
+                b[ZIGZAG[k]] = (int16_t)(extend(jbits(j, s), s) * (1 << al));
+            } else if (r == 15) k += 15;
+            else {
+                j->eobrun = 1 << r;
+                if (r) j->eobrun += jbits(j, r);
+                j->eobrun--;
+                break;
+            }
+        }
+        return;
+    }
+    /* AC refinement */
+    const int p1 = 1 << al, m1 = -1 * (1 << al);
+    int k = ss;
+    if (j->eobrun == 0) {
+        for (; k <= se; k++) {
+            const int rs = jdecode(j, ac);
+            int r = rs >> 4, s = rs & 15;
+            if (s) s = jbit(j) ? p1 : m1;
+            else if (r != 15) {
+                j->eobrun = 1 << r;
+                if (r) j->eobrun += jbits(j, r);
+                break;
+            }
+            do {
+                int16_t *t = &b[ZIGZAG[k]];
+                if (*t) {
+                    if (jbit(j) && !(*t & p1)) *t = (int16_t)(*t >= 0 ? *t + p1 : *t + m1);
+                } else if (--r < 0) break;
+                k++;
+            } while (k <= se);
+            if (s && k <= 63) b[ZIGZAG[k]] = (int16_t)s;
+        }
+    }
+    if (j->eobrun > 0) {
+        for (; k <= se; k++) {
+            int16_t *t = &b[ZIGZAG[k]];
+            if (*t && jbit(j) && !(*t & p1)) *t = (int16_t)(*t >= 0 ? *t + p1 : *t + m1);
+        }
+        j->eobrun--;
+    }
+}
+
+static int jpeg_scan_prog(Jpeg *j, JComp **sc, int ns, int ss, int se, int ah, int al) {
+    if (ss > se || se > 63 || (ss == 0 && se != 0) || (ss > 0 && ns != 1)) return 0;
+    for (int i = 0; i < ns; i++) {
+        if (ss == 0 && !ah && !j->dc[sc[i]->td].ok) return 0;
+        if (ss > 0 && !j->ac[sc[i]->ta].ok) return 0;
+    }
+    jreset(j);
+    j->marker = 0;
+    j->eobrun = 0;
+    for (int i = 0; i < ns; i++) sc[i]->pred = 0;
+    int todo = j->restart;
+#define RESTART()                                         \
+    if (j->restart && !todo) {                            \
+        jrestart(j);                                      \
+        j->eobrun = 0;                                    \
+        for (int i_ = 0; i_ < ns; i_++) sc[i_]->pred = 0; \
+        todo = j->restart;                                \
+    }
+    if (ns == 1) {   /* one component: its own blocks */
+        JComp *c = sc[0];
+        const int bx = (c->dw + 7) / 8, by = (c->dh + 7) / 8;
+        for (int y = 0; y < by; y++)
+            for (int x = 0; x < bx; x++) {
+                RESTART();
+                prog_block(j, c, c->coef + ((size_t)y * c->bw + x) * 64, ss, se, ah, al);
+                todo--;
+            }
+        return 1;
+    }
+    const int mcux = (j->w + 8 * j->hmax - 1) / (8 * j->hmax), mcuy = (j->h + 8 * j->vmax - 1) / (8 * j->vmax);
+    for (int my = 0; my < mcuy; my++)
+        for (int mx = 0; mx < mcux; mx++) {
+            RESTART();
+            for (int i = 0; i < ns; i++) {
+                JComp *c = sc[i];
+                for (int v = 0; v < c->v; v++)
+                    for (int h = 0; h < c->h; h++)
+                        prog_block(j, c, c->coef + ((size_t)(my * c->v + v) * c->bw + mx * c->h + h) * 64, ss, se, ah, al);
+            }
+            todo--;
+        }
+#undef RESTART
+    return 1;
+}
+
 static int jpeg_scan(Jpeg *j, JComp **sc, int ns) {
     const int mcux = (j->w + 8 * j->hmax - 1) / (8 * j->hmax), mcuy = (j->h + 8 * j->vmax - 1) / (8 * j->vmax);
     jreset(j);
@@ -563,8 +673,7 @@ static int jpeg_decode(const uint8_t *data, size_t n, Image *out, char *err, int
         const uint8_t *s = j->p + 4, *e = j->p + 2 + len;
         if (len < 2 || e > j->end) break;
         j->p = e;
-        if (m == 0xC2 || m == 0xC6 || m == 0xCA || m == 0xCE) { why = "a progressive JPEG file, which Pithos does not read yet"; break; }
-        if ((m >= 0xC3 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC)) { why = "a JPEG file of a kind Pithos does not read (lossless or arithmetic)"; break; }
+        if (m >= 0xC3 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) { why = "a JPEG file of a kind Pithos does not read (lossless or arithmetic)"; break; }
         if (m == 0xDB) {   /* quantization tables */
             while (s < e) {
                 const int pq = s[0] >> 4, tq = s[0] & 3;
@@ -588,13 +697,14 @@ static int jpeg_decode(const uint8_t *data, size_t n, Image *out, char *err, int
             }
         } else if (m == 0xDD) j->restart = s[0] << 8 | s[1];
         else if (m == 0xEE && len >= 14 && !memcmp(s, "Adobe", 5)) { j->adobe = 1; j->transform = s[11]; }
-        else if (m == 0xC0 || m == 0xC1) {   /* the frame */
+        else if (m == 0xC0 || m == 0xC1 || m == 0xC2) {   /* the frame: baseline, extended or progressive */
+            j->progressive = m == 0xC2;
             if (s[0] != 8) { why = "a JPEG file of 12-bit samples"; break; }
             j->h = s[1] << 8 | s[2];
             j->w = s[3] << 8 | s[4];
             j->nc = s[5];
-            if (j->w <= 0 || j->h <= 0 || (int64_t)j->w * j->h > 200000000 || (j->nc != 1 && j->nc != 3)) {
-                why = j->nc == 4 ? "a CMYK JPEG file, which Pithos does not read" : "a JPEG picture of an unreadable size";
+            if (j->w <= 0 || j->h <= 0 || (int64_t)j->w * j->h > 200000000 || (j->nc != 1 && j->nc != 3 && j->nc != 4)) {
+                why = "a JPEG picture of an unreadable size";
                 break;
             }
             for (int i = 0; i < j->nc; i++) {
@@ -616,6 +726,7 @@ static int jpeg_decode(const uint8_t *data, size_t n, Image *out, char *err, int
                 c->dw = (j->w * c->h + j->hmax - 1) / j->hmax;
                 c->dh = (j->h * c->v + j->vmax - 1) / j->vmax;
                 c->plane = (uint8_t *)calloc((size_t)c->bw * 8 * c->bh * 8, 1);
+                if (j->progressive) c->coef = (int16_t *)calloc((size_t)c->bw * c->bh * 64, sizeof(int16_t));
             }
             frame = 1;
         } else if (m == 0xDA) {   /* a scan */
@@ -633,18 +744,31 @@ static int jpeg_decode(const uint8_t *data, size_t n, Image *out, char *err, int
                 sc[i]->ta = s[2 + 2 * i] & 3;
             }
             j->p = e;
-            if (!jpeg_scan(j, sc, ns)) break;
+            const int ss = s[1 + 2 * ns], se = s[2 + 2 * ns], ah = s[3 + 2 * ns] >> 4, al = s[3 + 2 * ns] & 15;
+            if (j->progressive ? !jpeg_scan_prog(j, sc, ns, ss, se, ah, al) : !jpeg_scan(j, sc, ns)) break;
             while (j->p + 1 < j->end && !(j->p[0] == 0xFF && j->p[1] != 0 && !(j->p[1] >= 0xD0 && j->p[1] <= 0xD7))) j->p++;
             ok = 1;
         }
     }
 done:
+    if (ok && j->progressive)   /* every scan in: the blocks' samples */
+        for (int i = 0; i < j->nc; i++) {
+            JComp *c = &j->c[i];
+            const int stride = c->bw * 8;
+            for (int y = 0; y < c->bh; y++)
+                for (int x = 0; x < c->bw; x++) {
+                    int coef[64];
+                    const int16_t *b = c->coef + ((size_t)y * c->bw + x) * 64;
+                    for (int k = 0; k < 64; k++) coef[k] = b[k];
+                    idct_islow(coef, j->q[c->tq], c->plane + (size_t)y * 8 * stride + x * 8, stride);
+                }
+        }
     if (ok) {
         const int W = j->w, H = j->h;
         out->w = W;
         out->h = H;
         out->rgb = (uint8_t *)malloc((size_t)W * H * 3);
-        uint8_t *pl[3] = { NULL, NULL, NULL };
+        uint8_t *pl[4] = { NULL, NULL, NULL, NULL };
         for (int i = 0; i < j->nc; i++) {
             pl[i] = (uint8_t *)malloc((size_t)W * H);
             upsample(j, &j->c[i], pl[i]);
@@ -667,6 +791,25 @@ done:
             uint8_t *o = out->rgb + 3 * i;
             if (j->nc == 1) { o[0] = o[1] = o[2] = pl[0][i]; continue; }
             if (rgb) { o[0] = pl[0][i]; o[1] = pl[1][i]; o[2] = pl[2][i]; continue; }
+            if (j->nc == 4) {
+                /* CMYK, or YCCK (Adobe transform 2) as libjpeg turns it into CMYK; Adobe's files hold it
+                 * inverted (PIL's "CMYK;I"); then PIL's cmyk2rgb */
+                int cmyk[4] = { pl[0][i], pl[1][i], pl[2][i], pl[3][i] };
+                if (j->adobe && j->transform == 2) {
+                    const int y = cmyk[0], cb = cmyk[1], cr = cmyk[2];
+                    cmyk[0] = 255 - RL(y + cr_r[cr]);
+                    cmyk[1] = 255 - RL(y + ((cb_g[cb] + cr_g[cr]) >> 16));
+                    cmyk[2] = 255 - RL(y + cb_b[cb]);
+                }
+                if (j->adobe)
+                    for (int k = 0; k < 4; k++) cmyk[k] = 255 - cmyk[k];
+                const int nk = 255 - cmyk[3];
+                for (int k = 0; k < 3; k++) {
+                    const int t = cmyk[k] * nk + 128, v = nk - (((t >> 8) + t) >> 8);
+                    o[k] = (uint8_t)RL(v);
+                }
+                continue;
+            }
             const int y = pl[0][i], cb = pl[1][i], cr = pl[2][i];
             const int r = y + cr_r[cr], g = y + ((cb_g[cb] + cr_g[cr]) >> 16), b = y + cb_b[cb];
             o[0] = (uint8_t)RL(r);
@@ -675,7 +818,7 @@ done:
         }
         for (int i = 0; i < j->nc; i++) free(pl[i]);
     } else fail(err, errlen, why);
-    for (int i = 0; i < 4; i++) free(j->c[i].plane);
+    for (int i = 0; i < 4; i++) { free(j->c[i].plane); free(j->c[i].coef); }
     free(j);
     return ok;
 }
