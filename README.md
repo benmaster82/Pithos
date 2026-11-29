@@ -482,7 +482,7 @@ Requests and answers have the format of Liquid's API and of llama-server's `/v1/
 
 ```
 build/pithos -m models/d1-2B-Q4_K_M.gguf --decide request.json
-build/pithos -m models/d1-2B-Q4_K_M.gguf --server        # POST /v1/systemone
+build/pithos -m models/d1-2B-Q4_K_M.gguf --server        # POST /v1/systemone, and the /decide page
 ```
 
 ```json
@@ -494,6 +494,13 @@ build/pithos -m models/d1-2B-Q4_K_M.gguf --server        # POST /v1/systemone
               "criteria": {"billing": "Charges, refunds, invoices", "technical": "App or site faults"}},
    "amount": {"type": "number", "instructions": "How much was charged twice?"}}}
 ```
+
+With the server, **http://127.0.0.1:8080/decide** is a page for trying the model: the state (text,
+JSON or none), pictures to drop or paste, questions of every type with their options, and the
+answers with the probability of each option, the values found marked in the text, the boxes drawn
+on the picture and an estimate's 80% interval; it shows the request as JSON or as a curl command.
+Pandora's chat does not apply to a decision model, which answers chat requests with a pointer to
+`/decide`.
 
 `images` holds PNG or JPEG pictures as data URLs (from the command line, also file paths); they need
 the vision projector `mmproj-d1-2B-F16.gguf` next to the model (or `--mmproj`). Use the F16 one: the
@@ -967,7 +974,8 @@ dependency-free HTTP server (Winsock / POSIX sockets) with:
     `chat_template_kwargs.preserve_thinking`, the reasoning controls described below;
   - `POST /v1/completions` and `GET /v1/models`;
   - with a decision model ([d1-2B](#d1-2b-decisions-experimental)), `POST /v1/systemone` instead of
-    the chat endpoints: named questions over a state and its pictures, llama-server's format;
+    the chat endpoints: named questions over a state and its pictures, llama-server's format; `GET /props`
+    says `"decision": true` (and `modalities.vision` when the vision projector is loaded);
   - like llama-server, also `GET /health`, `GET /props`, `POST /tokenize`, `POST /apply-template`
     and the `timings` / `prompt_progress` fields (`return_progress: true`);
   - with [LFM3-Audio](#lfm3-audio-2b-speech-input-and-output-experimental) and its projector next to it, speech:
@@ -1344,6 +1352,7 @@ for each of the 30 convolution layers.
 | `src/agent.c` | terminal agent: conversation, approvals, safe / autonomous modes (talks to the server in-process) |
 | `web/index.html` | web interface (embedded into `src/webui_html.h` by `tools/embed.py`) |
 | `web/talk.html` | the voice conversation page `/talk` (embedded into `src/talk_html.h`) |
+| `web/decide.html` | the page `/decide` for a decision model's questions (embedded into `src/decide_html.h`) |
 | `web/brand/` | Pandora logo: vector mark (`currentColor`), dark version for light UIs and light version for dark UIs (SVG, 512 px PNG), original in `pandora-logo.jpg` |
 
 ### CPU optimizations

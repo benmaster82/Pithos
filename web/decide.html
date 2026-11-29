@@ -1,0 +1,682 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pandora Decide</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='40' fill='%237c5cff'/%3E%3C/svg%3E">
+<style>
+:root {
+  --bg: #fbfbfc; --text: #18181b; --muted: #6b6b76; --faint: #a1a1aa; --border: #e4e4e8; --surface: #f3f3f5;
+  --card: #ffffff; --danger: #dc2626; --btn: #18181b; --btn-text: #fff; --accent: #6d5df5; --accent-soft: #6d5df522;
+  --yes: #2f9e6e; --no: #a1a1aa; --mark-bg: #fde68a; --mark-text: #18181b;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0e0e10; --text: #ececf0; --muted: #9d9da8; --faint: #6b6b76; --border: #2c2c31; --surface: #1c1c20;
+    --card: #141417; --danger: #f87171; --btn: #f4f4f5; --btn-text: #111113; --accent: #9b8cff; --accent-soft: #9b8cff2a;
+    --yes: #4cc38a; --no: #6b6b76; --mark-bg: #a16207; --mark-text: #fff;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0e0e10; --text: #ececf0; --muted: #9d9da8; --faint: #6b6b76; --border: #2c2c31; --surface: #1c1c20;
+  --card: #141417; --danger: #f87171; --btn: #f4f4f5; --btn-text: #111113; --accent: #9b8cff; --accent-soft: #9b8cff2a;
+  --yes: #4cc38a; --no: #6b6b76; --mark-bg: #a16207; --mark-text: #fff;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+       -webkit-font-smoothing: antialiased; min-height: 100vh; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { background: none; border: 0; cursor: pointer; }
+svg.i { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+header { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; gap: 12px;
+         position: sticky; top: 0; background: var(--bg); z-index: 5; border-bottom: 1px solid var(--border); }
+.back { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); text-decoration: none; font-size: 14px; padding: 6px 10px 6px 6px; border-radius: 10px; }
+.back:hover { background: var(--surface); color: var(--text); }
+.title { font-weight: 650; letter-spacing: -.01em; }
+.title small { color: var(--faint); font-weight: 450; margin-left: 6px; }
+.chip { font-size: 13px; color: var(--muted); background: var(--surface); padding: 4px 10px; border-radius: 999px; white-space: nowrap;
+        overflow: hidden; text-overflow: ellipsis; max-width: 40vw; }
+.chip.bad { color: var(--danger); }
+
+main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; padding: 20px 18px 40px; max-width: 1280px; margin: 0 auto; }
+@media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); padding: 16px 16px 40px; } }
+.col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 14px; min-width: 0; }
+.card h2 { font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin: 0 0 10px;
+           display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.help { font-size: 13px; color: var(--muted); }
+.err { color: var(--danger); font-size: 13px; }
+.notice { background: var(--surface); border-radius: 12px; padding: 12px 14px; font-size: 14px; color: var(--muted); grid-column: 1 / -1; }
+.notice b { color: var(--text); }
+.notice a { color: var(--accent); }
+
+input[type=text], input[type=number], select, textarea {
+  background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; width: 100%; min-width: 0; }
+input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+textarea { resize: vertical; min-height: 120px; font: 13.5px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; }
+textarea.prose { font: inherit; }
+label.check { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; color: var(--muted); cursor: pointer; }
+
+.seg { display: inline-flex; background: var(--surface); border-radius: 10px; padding: 3px; gap: 2px; }
+.seg button { padding: 4px 12px; border-radius: 8px; font-size: 13px; color: var(--muted); text-transform: none; letter-spacing: 0; }
+.seg button[aria-pressed="true"] { background: var(--card); color: var(--text); box-shadow: 0 1px 2px #0002; }
+
+.btn { display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 10px; background: var(--surface); font-size: 14px; }
+.btn:hover { filter: brightness(.97); }
+.btn.primary { background: var(--btn); color: var(--btn-text); font-weight: 600; padding: 10px 18px; }
+.btn:disabled { opacity: .5; cursor: default; }
+.btn.small { padding: 5px 10px; font-size: 13px; }
+.icon-btn { width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; color: var(--muted); flex: none; }
+.icon-btn:hover { background: var(--surface); color: var(--text); }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.actions .grow { flex: 1; }
+
+/* pictures */
+.drop { border: 1.5px dashed var(--border); border-radius: 12px; padding: 14px; text-align: center; color: var(--muted); font-size: 14px; cursor: pointer; }
+.drop.over { border-color: var(--accent); background: var(--accent-soft); }
+.thumbs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.thumb { position: relative; width: 84px; height: 84px; border-radius: 10px; overflow: hidden; background: var(--surface); }
+.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.thumb button { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; border-radius: 50%; background: #000a; color: #fff;
+                display: grid; place-items: center; font-size: 14px; line-height: 1; }
+
+/* questions */
+.q { border: 1px solid var(--border); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.q + .q { margin-top: 10px; }
+.q-head { display: grid; grid-template-columns: minmax(0, 1fr) 140px 32px; gap: 8px; align-items: center; }
+.q-head input { font-weight: 600; }
+.rows { display: flex; flex-direction: column; gap: 6px; }
+.row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) 32px; gap: 6px; align-items: center; }
+.row.one { grid-template-columns: minmax(0, 1fr) 32px; }
+.inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.inline input[type=number] { width: 110px; }
+.inline input.unit { width: 120px; }
+
+/* answers */
+.empty { color: var(--faint); font-size: 14px; text-align: center; padding: 30px 10px; }
+.ans { border-top: 1px solid var(--border); padding: 12px 0; }
+.ans:first-of-type { border-top: 0; padding-top: 2px; }
+.ans-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.ans-name { font-weight: 600; display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.ans-name .dot { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.ans-type { font-size: 12px; color: var(--faint); }
+.ans-q { font-size: 13px; color: var(--muted); margin: 2px 0 8px; }
+.verdict { font-size: 20px; font-weight: 650; letter-spacing: -.01em; word-break: break-word; }
+.verdict small { font-size: 13px; font-weight: 450; color: var(--muted); margin-left: 6px; }
+.verdict.none { color: var(--faint); font-weight: 500; font-size: 16px; }
+.meta { font-size: 13px; color: var(--muted); margin-top: 4px; word-break: break-word; }
+.meta code { font: 12.5px ui-monospace, Consolas, monospace; background: var(--surface); padding: 1px 5px; border-radius: 5px; }
+.bars { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; }
+.bar { display: grid; grid-template-columns: minmax(70px, 34%) minmax(0, 1fr) 52px; gap: 8px; align-items: center; font-size: 13px; }
+.bar .lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.bar.on .lbl { color: var(--text); font-weight: 600; }
+.bar .track { display: block; height: 8px; border-radius: 4px; background: var(--surface); overflow: hidden; }
+.bar .fill { display: block; height: 100%; border-radius: 4px; background: var(--no); }
+.bar.on .fill { background: var(--accent); }
+.bar .pct { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+.range { position: relative; height: 22px; margin-top: 10px; }
+.range .line { position: absolute; left: 0; right: 0; top: 10px; height: 2px; background: var(--surface); }
+.range .span { position: absolute; top: 6px; height: 10px; border-radius: 5px; background: var(--accent-soft); border: 1px solid var(--accent); }
+.range .med { position: absolute; top: 2px; width: 2px; height: 18px; background: var(--accent); }
+.range-ends { display: flex; justify-content: space-between; font-size: 12px; color: var(--faint); }
+
+.pic { position: relative; display: inline-block; max-width: 100%; border-radius: 10px; overflow: hidden; line-height: 0; }
+.pic img { max-width: 100%; max-height: 70vh; display: block; }
+.box { position: absolute; border: 2px solid; border-radius: 3px; }
+.box span { position: absolute; left: -2px; top: -2px; transform: translateY(-100%); font: 600 11px/1.4 system-ui, sans-serif; color: #fff;
+            padding: 0 5px; border-radius: 3px 3px 0 0; white-space: nowrap; }
+.box.low span { top: auto; bottom: -2px; transform: translateY(100%); border-radius: 0 0 3px 3px; }
+.state-view { white-space: pre-wrap; word-break: break-word; font-size: 14px; max-height: 50vh; overflow: auto; }
+.state-view mark { background: var(--mark-bg); color: var(--mark-text); border-radius: 3px; padding: 0 1px; }
+.state-view mark sup { font-size: 10px; font-weight: 600; margin-left: 2px; }
+.timing { font-size: 13px; color: var(--faint); }
+pre.req { margin: 0; max-height: 40vh; overflow: auto; font: 12.5px/1.45 ui-monospace, Consolas, monospace; background: var(--surface);
+          border-radius: 10px; padding: 10px; white-space: pre-wrap; word-break: break-all; }
+details summary { cursor: pointer; color: var(--muted); font-size: 14px; }
+.spin { width: 16px; height: 16px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<header>
+  <a class="back" href="/"><svg class="i" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>Chat</a>
+  <div class="title">Pandora<small>decide</small></div>
+  <span class="chip" id="modelChip">…</span>
+</header>
+<main>
+  <div class="notice" id="notice" hidden></div>
+  <section class="col">
+    <div class="card">
+      <h2>State
+        <span class="seg" id="stateMode">
+          <button type="button" data-mode="text" aria-pressed="true">Text</button>
+          <button type="button" data-mode="json" aria-pressed="false">JSON</button>
+          <button type="button" data-mode="none" aria-pressed="false">None</button>
+        </span>
+      </h2>
+      <textarea id="state" class="prose" rows="7" placeholder="What the questions are about: a message, a document, a record…"></textarea>
+      <div class="err" id="stateErr"></div>
+    </div>
+    <div class="card" id="picCard">
+      <h2>Pictures</h2>
+      <div class="drop" id="drop" tabindex="0">Drop PNG or JPEG pictures here, or <u>choose files</u></div>
+      <input type="file" id="file" accept="image/png,image/jpeg" multiple hidden>
+      <div class="thumbs" id="thumbs"></div>
+      <div class="help" id="picHelp">Boxes need exactly one picture.</div>
+    </div>
+    <div class="card">
+      <h2>Questions <span class="help" id="qCount"></span></h2>
+      <div id="questions"></div>
+      <div class="actions" style="margin-top:12px">
+        <button class="btn small" type="button" id="addQ"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add a question</button>
+        <span class="grow"></span>
+        <select id="example" style="width:auto">
+          <option value="">Load an example…</option>
+          <option value="ticket">Support message</option>
+          <option value="invoice">Invoice (JSON)</option>
+          <option value="photo">Photo</option>
+        </select>
+      </div>
+    </div>
+    <div class="card">
+      <div class="actions">
+        <button class="btn primary" type="button" id="ask">Ask</button>
+        <span class="help">Ctrl+Enter</span>
+        <span class="grow"></span>
+        <label class="check" title="Questions read together after the state (the model was trained with 16)">Set size
+          <input type="number" id="setSize" min="1" max="64" value="16" style="width:72px"></label>
+      </div>
+      <details style="margin-top:12px">
+        <summary>Request</summary>
+        <div class="actions" style="margin:8px 0">
+          <button class="btn small" type="button" id="copyJson">Copy JSON</button>
+          <button class="btn small" type="button" id="copyCurl">Copy as curl</button>
+          <span class="help" id="copied"></span>
+        </div>
+        <pre class="req" id="reqView"></pre>
+      </details>
+    </div>
+  </section>
+  <section class="col">
+    <div class="card">
+      <h2>Answers <span class="timing" id="timing"></span></h2>
+      <div id="answers"><div class="empty">The answers appear here, each with the probability of every possible answer.</div></div>
+    </div>
+    <div class="card" id="picOut" hidden><h2>Picture</h2><div id="picView"></div></div>
+    <div class="card" id="stateOut" hidden><h2>Found in the state</h2><div class="state-view" id="stateView"></div></div>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const COLORS = ["#6d5df5", "#e5484d", "#2f9e6e", "#d08a1f", "#0091ff", "#d6409f", "#12a594", "#8e4ec6"];
+const TYPES = [["noul", "Yes or no"], ["choice", "Choice"], ["score", "Score"], ["text", "Text"], ["number", "Number"],
+               ["date", "Date"], ["box", "Box"], ["boxes", "Boxes"]];
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
+};
+
+/* a DOM element: h("div", {class: "x", onclick: f}, child, "text", ...) */
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k === "style" && typeof v === "object") Object.assign(e.style, v);
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of kids.flat()) if (c != null && c !== false) e.append(c.nodeType ? c : String(c));
+  return e;
+}
+const svgX = () => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  s.setAttribute("class", "i"); s.setAttribute("viewBox", "0 0 24 24");
+  s.innerHTML = '<path d="M6 6l12 12M18 6L6 18"/>'; return s; };
+const pct = p => p == null ? "–" : (p * 100 >= 99.95 ? "100" : p * 100 < 0.05 && p > 0 ? "<0.1" : (p * 100).toFixed(1)) + "%";
+const fmt = v => typeof v === "number" ? (Number.isInteger(v) ? String(v) : String(+v.toFixed(6))) : String(v);
+
+/* ---------- the request being written ---------- */
+let mode = "text", pictures = [], questions = [], vision = true, busy = false;
+
+function newQuestion(type, name) {
+  return { name: name || nextName(), type: type || "noul", instructions: "", yes: "", no: "", options: [{ k: "", d: "" }, { k: "", d: "" }],
+           multiple: false, levels: ["", "", ""], unit: "", estimate: false, low: "", high: "", step: "", max: "" };
+}
+function nextName() {
+  for (let i = 1; ; i++) if (!questions.some(q => q.name === "q" + i)) return "q" + i;
+}
+
+function renderQuestions() {
+  const box = $("questions");
+  box.replaceChildren();
+  questions.forEach((q, i) => box.append(questionCard(q, i)));
+  $("qCount").textContent = questions.length ? questions.length + (questions.length > 1 ? " questions" : " question") : "";
+  changed();
+}
+
+function field(q, key, attrs) {
+  return h("input", Object.assign({ type: "text", value: q[key] ?? "", oninput: e => { q[key] = e.target.value; changed(); } }, attrs));
+}
+
+function questionCard(q, i) {
+  const sel = h("select", { "aria-label": "Type", onchange: e => { q.type = e.target.value; renderQuestions(); } },
+                TYPES.map(([v, l]) => h("option", { value: v, selected: q.type === v }, l)));
+  const head = h("div", { class: "q-head" },
+    field(q, "name", { "aria-label": "Name", placeholder: "name", spellcheck: "false" }), sel,
+    h("button", { class: "icon-btn", type: "button", title: "Remove", onclick: () => { questions.splice(i, 1); renderQuestions(); } }, svgX()));
+  const ask = field(q, "instructions", { placeholder: placeholderFor(q.type), "aria-label": "Question" });
+  return h("div", { class: "q" }, head, ask, extras(q));
+}
+
+function placeholderFor(t) {
+  return { noul: "Is the customer asking for a refund?", choice: "Which team should handle this?", score: "How urgent is it?",
+           text: "What is the customer's name?", number: "How much was charged?", date: "When was it ordered?",
+           box: "Where is the dog?", boxes: "Every person in the picture." }[t];
+}
+
+function listEditor(items, make, add, min, max) {
+  const rows = h("div", { class: "rows" });
+  items.forEach((it, j) => rows.append(make(it, j, h("button", { class: "icon-btn", type: "button", title: "Remove", disabled: items.length <= min,
+    onclick: () => { items.splice(j, 1); renderQuestions(); } }, svgX()))));
+  if (items.length < max) rows.append(h("div", {}, h("button", { class: "btn small", type: "button", onclick: () => { items.push(add()); renderQuestions(); } }, "+ Add")));
+  return rows;
+}
+
+function extras(q) {
+  switch (q.type) {
+  case "noul":
+    return h("div", { class: "row", style: { gridTemplateColumns: "1fr 1fr" } },
+      field(q, "yes", { placeholder: "Yes means… (optional)" }), field(q, "no", { placeholder: "No means… (optional)" }));
+  case "choice":
+    return h("div", { class: "rows" },
+      listEditor(q.options, (o, j, del) => h("div", { class: "row" },
+        h("input", { type: "text", value: o.k, placeholder: "option " + (j + 1), spellcheck: "false", oninput: e => { o.k = e.target.value; changed(); } }),
+        h("input", { type: "text", value: o.d, placeholder: "what it means (optional)", oninput: e => { o.d = e.target.value; changed(); } }), del),
+        () => ({ k: "", d: "" }), 1, 64),
+      h("label", { class: "check" }, h("input", { type: "checkbox", checked: q.multiple, onchange: e => { q.multiple = e.target.checked; changed(); } }),
+        "Several can apply"));
+  case "score":
+    return h("div", { class: "rows" }, h("div", { class: "help" }, "Levels, lowest first (2 to 10)"),
+      listEditor(q.levels, (l, j, del) => h("div", { class: "row one" },
+        h("input", { type: "text", value: l, placeholder: "level " + (j + 1), oninput: e => { q.levels[j] = e.target.value; changed(); } }), del),
+        () => "", 2, 10));
+  case "number": {
+    const est = h("label", { class: "check" }, h("input", { type: "checkbox", checked: q.estimate,
+      onchange: e => { q.estimate = e.target.checked; renderQuestions(); } }), "Estimate (not written in the state)");
+    const kids = [field(q, "unit", { class: "unit", placeholder: "unit (optional)" }), est];
+    if (q.estimate) kids.push(
+      h("span", { class: "help" }, "from"), field(q, "low", { type: "number", placeholder: "0", step: "any", "aria-label": "From" }),
+      h("span", { class: "help" }, "to"), field(q, "high", { type: "number", placeholder: "10", step: "any", "aria-label": "To" }),
+      h("span", { class: "help" }, "step"), field(q, "step", { type: "number", placeholder: "any", step: "any", min: "0", "aria-label": "Step" }));
+    return h("div", { class: "inline" }, kids);
+  }
+  case "boxes":
+    return h("div", { class: "inline" }, h("span", { class: "help" }, "At most"),
+      field(q, "max", { type: "number", min: "1", max: "16", placeholder: "16" }), h("span", { class: "help" }, "boxes"));
+  default:
+    return null;
+  }
+}
+
+/* the request as /v1/systemone takes it; throws a message when something is missing */
+function buildRequest(forView) {
+  const req = {};
+  const s = $("state").value;
+  if (mode === "text") req.state = s;
+  else if (mode === "json") {
+    if (!s.trim()) throw "The JSON state is empty.";
+    try { req.state = JSON.parse(s); } catch (e) { throw "The state is not valid JSON: " + e.message; }
+  }
+  if (pictures.length) req.images = pictures.map(p => forView ? p.url.slice(0, 40) + "…" : p.url);
+  if (!questions.length) throw "Add a question.";
+  const qs = {};
+  for (const q of questions) {
+    const name = q.name.trim();
+    if (!name) throw "Every question needs a name.";
+    if (qs[name]) throw "Two questions are named \"" + name + "\".";
+    if (!q.instructions.trim()) throw "Question \"" + name + "\" has no text.";
+    const o = { type: q.type, instructions: q.instructions.trim() };
+    if (q.type === "noul" && (q.yes.trim() || q.no.trim())) o.criteria = { true: q.yes.trim() || "Yes", false: q.no.trim() || "No" };
+    if (q.type === "choice") {
+      o.criteria = {};
+      for (const opt of q.options) {
+        const k = opt.k.trim();
+        if (!k) continue;
+        o.criteria[k] = opt.d.trim() || k;
+      }
+      if (!Object.keys(o.criteria).length) throw "Choice \"" + name + "\" needs its options.";
+      if (q.multiple) o.multiple = true;
+    }
+    if (q.type === "score") {
+      o.criteria = q.levels.map(l => l.trim()).filter(Boolean);
+      if (o.criteria.length < 2) throw "Score \"" + name + "\" needs at least 2 levels.";
+    }
+    if (q.type === "number") {
+      if (q.unit.trim()) o.unit = q.unit.trim();
+      if (q.estimate) {
+        const lo = parseFloat(q.low), hi = parseFloat(q.high), st = parseFloat(q.step);
+        if (!isFinite(lo) || !isFinite(hi) || !(hi > lo)) throw "Estimate \"" + name + "\" needs a range, from below to.";
+        o.range = [lo, hi];
+        if (isFinite(st) && st > 0) o.step = st;
+      }
+    }
+    if (q.type === "boxes" && q.max !== "" && q.max != null) {
+      const m = parseInt(q.max, 10);
+      if (!(m >= 1 && m <= 16)) throw "\"At most\" of \"" + name + "\" is 1 to 16.";
+      o.max = m;
+    }
+    if ((q.type === "box" || q.type === "boxes") && pictures.length !== 1) throw "Boxes need exactly one picture.";
+    qs[name] = o;
+  }
+  req.questions = qs;
+  const ss = parseInt($("setSize").value, 10);
+  if (ss >= 1 && ss !== 16) req.set_size = ss;
+  return req;
+}
+
+function changed() {
+  let view;
+  $("stateErr").textContent = "";
+  try { view = JSON.stringify(buildRequest(true), null, 2); }
+  catch (e) { view = String(e); if (mode === "json" && String(e).startsWith("The state")) $("stateErr").textContent = e; }
+  $("reqView").textContent = view;
+  store.set("pithos.decide", { mode, state: $("state").value, questions, setSize: $("setSize").value });
+}
+
+/* ---------- pictures ---------- */
+function addFiles(files) {
+  for (const f of files) {
+    if (!/^image\/(png|jpeg)$/.test(f.type)) { $("picHelp").textContent = f.name + ": only PNG and JPEG pictures."; continue; }
+    const r = new FileReader();
+    r.onload = () => { pictures.push({ name: f.name, url: r.result }); renderPictures(); };
+    r.readAsDataURL(f);
+  }
+}
+function renderPictures() {
+  $("thumbs").replaceChildren(...pictures.map((p, i) => h("div", { class: "thumb", title: p.name }, h("img", { src: p.url, alt: p.name }),
+    h("button", { type: "button", "aria-label": "Remove", onclick: () => { pictures.splice(i, 1); renderPictures(); } }, "×"))));
+  $("picHelp").textContent = pictures.length ? pictures.length + (pictures.length > 1 ? " pictures" : " picture") + ". Boxes need exactly one."
+                                              : "Boxes need exactly one picture.";
+  changed();
+}
+const drop = $("drop");
+drop.onclick = () => $("file").click();
+drop.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("file").click(); } };
+$("file").onchange = e => { addFiles(e.target.files); e.target.value = ""; };
+drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); addFiles(e.dataTransfer.files); };
+document.addEventListener("paste", e => {
+  const fs = [...(e.clipboardData?.files || [])].filter(f => f.type.startsWith("image/"));
+  if (fs.length && vision) { e.preventDefault(); addFiles(fs); }
+});
+
+/* ---------- asking ---------- */
+async function ask() {
+  if (busy) return;
+  let req;
+  try { req = buildRequest(false); } catch (e) { showError(String(e)); return; }
+  busy = true;
+  const btn = $("ask");
+  btn.disabled = true;
+  btn.replaceChildren(h("span", { class: "spin" }), "Reading…");
+  $("timing").textContent = "";
+  const t0 = performance.now();
+  try {
+    const r = await fetch("/v1/systemone", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(req) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw (j.error && j.error.message) || ("HTTP " + r.status);
+    const dt = (performance.now() - t0) / 1000;
+    $("timing").textContent = dt.toFixed(1) + " s · " + (j.usage ? j.usage.input_tokens + " tokens" : "");
+    showAnswers(req, j.answers || {});
+  } catch (e) {
+    showError(e && e.message ? e.message : String(e));
+  } finally {
+    busy = false;
+    btn.disabled = false;
+    btn.textContent = "Ask";
+  }
+}
+
+function showError(msg) {
+  $("answers").replaceChildren(h("div", { class: "err", style: { fontSize: "14px" } }, msg));
+  $("picOut").hidden = $("stateOut").hidden = true;
+}
+
+function bars(entries, on) {
+  return h("div", { class: "bars" }, entries.map(([label, p]) => h("div", { class: "bar" + (on(label, p) ? " on" : "") },
+    h("span", { class: "lbl", title: label }, label), h("span", { class: "track" }, h("span", { class: "fill", style: { width: (p * 100).toFixed(2) + "%" } })),
+    h("span", { class: "pct" }, pct(p)))));
+}
+
+function showAnswers(req, answers) {
+  const list = $("answers");
+  list.replaceChildren();
+  const names = Object.keys(req.questions);
+  const marks = [], boxes = [];
+  names.forEach((name, i) => {
+    const q = req.questions[name], a = answers[name];
+    const color = COLORS[i % COLORS.length];
+    const card = h("div", { class: "ans" },
+      h("div", { class: "ans-head" }, h("span", { class: "ans-name" }, h("span", { class: "dot", style: { background: color } }), name),
+        h("span", { class: "ans-type" }, q.range ? "estimate" : q.multiple ? "choice, several" : q.type)),
+      h("div", { class: "ans-q" }, q.instructions));
+    if (!a) { card.append(h("div", { class: "verdict none" }, "No answer")); list.append(card); return; }
+    switch (a.type) {
+    case "noul": {
+      const yes = a.noul >= 0.5, cr = q.criteria;
+      card.append(h("div", { class: "verdict" }, yes ? (cr ? cr.true : "Yes") : (cr ? cr.false : "No"), h("small", {}, pct(yes ? a.noul : 1 - a.noul))),
+                  bars([["yes", a.noul], ["no", 1 - a.noul]], l => (l === "yes") === yes));
+      break;
+    }
+    case "choice": {
+      const probs = Object.entries(a.probabilities || {});
+      if (a.choices) {
+        card.append(h("div", { class: a.choices.length ? "verdict" : "verdict none" }, a.choices.length ? a.choices.join(", ") : "None of them"),
+                    bars(probs, l => a.choices.includes(l)));
+      } else {
+        card.append(h("div", { class: "verdict" }, a.choice, h("small", {}, pct(a.confidence))),
+                    bars(probs.sort((x, y) => y[1] - x[1]), l => l === a.choice));
+      }
+      break;
+    }
+    case "score": {
+      const legend = a.legend || {}, level = legend[String(Math.round(a.score))] ?? fmt(a.score);
+      card.append(h("div", { class: "verdict" }, level, h("small", {}, "level " + fmt(a.score) + " · " + pct(a.confidence))),
+                  bars(Object.entries(a.probabilities || {}).map(([k, p]) => [legend[k] ?? k, p]), l => l === level));
+      break;
+    }
+    case "text": case "number": case "date": {
+      if (a.interval) {   /* an estimate */
+        const [lo, hi] = q.range, w = hi - lo || 1, x = v => Math.max(0, Math.min(100, (v - lo) / w * 100));
+        card.append(h("div", { class: "verdict" }, fmt(a.number) + (a.unit ? " " + a.unit : ""),
+                      h("small", {}, "80% between " + fmt(a.interval[0]) + " and " + fmt(a.interval[1]))),
+                    h("div", { class: "range" }, h("div", { class: "line" }),
+                      h("div", { class: "span", style: { left: x(a.interval[0]) + "%", width: Math.max(0.8, x(a.interval[1]) - x(a.interval[0])) + "%" } }),
+                      h("div", { class: "med", style: { left: "calc(" + x(a.number) + "% - 1px)" } })),
+                    h("div", { class: "range-ends" }, h("span", {}, fmt(lo)), h("span", {}, fmt(hi))));
+        break;
+      }
+      const val = a.type === "number" ? a.number : a.type === "date" ? a.date : a.text;
+      if (a.span == null) {
+        card.append(h("div", { class: "verdict none" }, "Not in the state"), h("div", { class: "meta" }, "found " + pct(a.found)));
+        break;
+      }
+      const shown = val != null ? fmt(val) + (a.type === "number" && a.unit ? " " + a.unit : "") : a.text;
+      const meta = ["found " + pct(a.found)];
+      if (a.type !== "text" && a.text != null && String(a.text) !== String(val)) meta.push(val == null ? "could not be read as a " + a.type : "written “" + a.text + "”");
+      card.append(h("div", { class: "verdict" }, shown), h("div", { class: "meta" }, meta.join(" · "), a.path ? [" · ", h("code", {}, a.path)] : null));
+      marks.push({ span: a.span, name, color });
+      break;
+    }
+    case "box": {
+      const ok = a.found >= 0.5 && a.box;
+      card.append(h("div", { class: ok ? "verdict" : "verdict none" }, ok ? "Found" : "Not in the picture", h("small", {}, "found " + pct(a.found))));
+      if (a.box) {
+        card.append(h("div", { class: "meta" }, "confidence " + pct(a.confidence) + " · " + edges(a.box)));
+        if (ok) boxes.push({ box: a.box, label: name, color, unsure: a.confidence < 0.5 });
+      }
+      break;
+    }
+    case "boxes": {
+      const n = a.count || 0;
+      card.append(h("div", { class: n ? "verdict" : "verdict none" }, n ? n + (a.at_least ? " or more" : "") : "None found"));
+      (a.boxes || []).forEach((b, k) => {
+        card.append(h("div", { class: "meta" }, (k + 1) + ". found " + pct(b.found) + " · confidence " + pct(b.confidence) + " · " + edges(b.box)));
+        boxes.push({ box: b.box, label: name + " " + (k + 1), color, unsure: b.confidence < 0.5 });
+      });
+      if (a.presence) card.append(bars(a.presence.map((p, k) => ["at least " + (k + 1), p]).slice(0, Math.max(n + 1, 2)), (l, p) => p >= 0.5));
+      break;
+    }
+    default:
+      card.append(h("pre", { class: "req" }, JSON.stringify(a, null, 2)));
+    }
+    list.append(card);
+  });
+  showPicture(req, boxes);
+  showState(req, marks);
+}
+const edges = b => ["top", "bottom", "left", "right"].map(k => k + " " + (b[k] * 100).toFixed(1) + "%").join(", ");
+
+function showPicture(req, boxes) {
+  const out = $("picOut");
+  if (!boxes.length || !pictures.length) { out.hidden = true; return; }
+  const pic = h("div", { class: "pic" }, h("img", { src: pictures[0].url, alt: pictures[0].name }));
+  for (const b of boxes) {
+    const { top, bottom, left, right } = b.box;
+    pic.append(h("div", { class: "box" + (top < 0.06 ? " low" : ""), style: { left: left * 100 + "%", top: top * 100 + "%",
+      width: Math.max(0.3, (right - left) * 100) + "%", height: Math.max(0.3, (bottom - top) * 100) + "%", borderColor: b.color,
+      borderStyle: b.unsure ? "dashed" : "solid" }, title: b.unsure ? "low confidence: the edges are uncertain" : null },
+      h("span", { style: { background: b.color } }, b.label)));
+  }
+  $("picView").replaceChildren(pic);
+  out.hidden = false;
+}
+
+/* the read answers marked in a text state (spans count characters); a JSON state shows each answer's path instead */
+function showState(req, marks) {
+  const out = $("stateOut");
+  if (typeof req.state !== "string" || !marks.length) { out.hidden = true; return; }
+  const chars = Array.from(req.state);
+  marks.sort((x, y) => x.span[0] - y.span[0]);
+  const view = $("stateView");
+  view.replaceChildren();
+  let at = 0;
+  for (const m of marks) {
+    const [a, b] = m.span;
+    if (a < at || b > chars.length || b <= a) continue;   /* overlapping or out of range: listed in its card only */
+    view.append(chars.slice(at, a).join(""), h("mark", { style: { boxShadow: "inset 0 -2px 0 " + m.color } }, chars.slice(a, b).join(""), h("sup", {}, m.name)));
+    at = b;
+  }
+  view.append(chars.slice(at).join(""));
+  out.hidden = false;
+}
+
+/* ---------- examples ---------- */
+const EXAMPLES = {
+  ticket: { mode: "text", state: "Hi, I'm Laura Bianchi. I ordered a washing machine on 12 March 2026 (order IT-55821) and you charged me €1,249.90 instead of the €999 on your site. It's the second time this happens and I'm really annoyed. Please refund the difference by Friday.",
+    questions: [
+      { name: "refund", type: "noul", instructions: "Is the customer asking for a refund?" },
+      { name: "team", type: "choice", instructions: "Which team should handle this?", options: [{ k: "billing", d: "Charges, refunds, invoices" }, { k: "shipping", d: "Deliveries and tracking" }, { k: "technical", d: "App or site faults" }] },
+      { name: "urgency", type: "score", instructions: "How urgent is it?", levels: ["Can wait", "This week", "Today"] },
+      { name: "customer", type: "text", instructions: "What is the customer's full name?" },
+      { name: "charged", type: "number", instructions: "How much was the customer charged?" },
+      { name: "ordered", type: "date", instructions: "When was the order placed?" },
+      { name: "anger", type: "number", instructions: "How angry is the customer, from 0 (calm) to 10 (furious)?", estimate: true, low: "0", high: "10", step: "1" }] },
+  invoice: { mode: "json", state: JSON.stringify({ invoice: { number: "INV-2026-0042", due: "20 November 2026", customer: { name: "Acme Tools Ltd", country: "UK" },
+      lines: [{ item: "Hammer", qty: 3, price: "$12.50" }, { item: "Saw", qty: 1, price: "$1,250.00" }], total: "$1,287.50", notes: "Paid by card" } }, null, 2),
+    questions: [
+      { name: "number", type: "text", instructions: "What is the invoice number?" },
+      { name: "total", type: "number", instructions: "What is the total?" },
+      { name: "due", type: "date", instructions: "When is it due?" },
+      { name: "items", type: "choice", multiple: true, instructions: "Which items were bought?", options: [{ k: "Hammer", d: "" }, { k: "Saw", d: "" }, { k: "Drill", d: "" }] },
+      { name: "paid", type: "noul", instructions: "Has the invoice been paid?" }] },
+  photo: { mode: "text", state: "A photo sent with a request.",
+    questions: [
+      { name: "where", type: "choice", instructions: "Where was the photo taken?", options: [{ k: "indoors", d: "Inside a building" }, { k: "outdoors", d: "Outside" }] },
+      { name: "people", type: "boxes", instructions: "Every person in the photo.", max: "8" },
+      { name: "animal", type: "noul", instructions: "Is there an animal in the photo?" }] },
+};
+$("example").onchange = e => {
+  const ex = EXAMPLES[e.target.value];
+  e.target.value = "";
+  if (!ex) return;
+  setMode(ex.mode);
+  $("state").value = ex.state;
+  questions = ex.questions.map(q => Object.assign(newQuestion(q.type, q.name), JSON.parse(JSON.stringify(q))));
+  renderQuestions();
+  if (ex === EXAMPLES.photo && !pictures.length) $("picHelp").textContent = "Add a photo to ask about it.";
+};
+
+/* ---------- state mode, setup ---------- */
+function setMode(m) {
+  mode = m;
+  for (const b of $("stateMode").children) b.setAttribute("aria-pressed", String(b.dataset.mode === m));
+  const t = $("state");
+  t.hidden = m === "none";
+  t.classList.toggle("prose", m === "text");
+  t.placeholder = m === "json" ? '{"order": {"id": "IT-55821", "total": "€ 1,249.90"}}' : "What the questions are about: a message, a document, a record…";
+  changed();
+}
+for (const b of $("stateMode").children) b.onclick = () => setMode(b.dataset.mode);
+$("state").oninput = changed;
+$("setSize").oninput = changed;
+$("addQ").onclick = () => { questions.push(newQuestion()); renderQuestions(); };
+$("ask").onclick = ask;
+document.addEventListener("keydown", e => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); ask(); } });
+
+function copy(text) {
+  const done = () => { $("copied").textContent = "Copied"; setTimeout(() => $("copied").textContent = "", 1500); };
+  if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done, () => fallback());
+  else fallback();
+  function fallback() { const t = h("textarea", {}, text); document.body.append(t); t.select(); try { document.execCommand("copy"); done(); } catch (e) {} t.remove(); }
+}
+$("copyJson").onclick = () => { try { copy(JSON.stringify(buildRequest(false), null, 2)); } catch (e) { showError(String(e)); } };
+$("copyCurl").onclick = () => {
+  try {
+    const body = JSON.stringify(buildRequest(false)).replace(/'/g, "'\\''");
+    copy("curl " + location.origin + "/v1/systemone -H 'Content-Type: application/json' -d '" + body + "'");
+  } catch (e) { showError(String(e)); }
+};
+
+(async function init() {
+  const saved = store.get("pithos.decide", null);
+  if (saved && Array.isArray(saved.questions)) {
+    questions = saved.questions.map(q => Object.assign(newQuestion(q.type, q.name), q));
+    $("state").value = saved.state || "";
+    if (saved.setSize) $("setSize").value = saved.setSize;
+    setMode(saved.mode || "text");
+  } else {
+    questions = [newQuestion("noul")];
+    setMode("text");
+  }
+  renderQuestions();
+  try {
+    const p = await (await fetch("/props")).json();
+    const chip = $("modelChip");
+    chip.textContent = p.model_alias || "model";
+    chip.title = p.model_alias || "";
+    if (!p.decision) {
+      chip.classList.add("bad");
+      const n = $("notice");
+      n.replaceChildren(h("b", {}, "This server runs a chat model. "), "Questions here need a decision model: start Pithos with d1-2B (",
+        h("code", {}, "bash build.sh --download-model=d1-2b"), "), or go back to the ", h("a", { href: "/" }, "chat"), ".");
+      n.hidden = false;
+    }
+    vision = !!(p.modalities && p.modalities.vision);
+    if (p.decision && !vision) {
+      $("drop").replaceChildren("Pictures need the vision projector mmproj-d1-2B-F16.gguf next to the model.");
+      $("drop").onclick = null;
+      $("drop").style.cursor = "default";
+    }
+  } catch (e) {
+    $("modelChip").textContent = "server unreachable";
+    $("modelChip").classList.add("bad");
+  }
+})();
+</script>
+</body>
+</html>

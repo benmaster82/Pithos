@@ -79,6 +79,15 @@ try:
         if status == 200:
             check(f"{os.path.basename(path)}: the command line's answers", close(got["answers"], want["answers"]) and
                   got["usage"] == want["usage"], json.dumps(got)[:300] + " vs " + json.dumps(want)[:300])
+    # what the web pages read: /props says a decision model (and pictures when the projector is loaded), /decide is served
+    with urllib.request.urlopen(url + "/props", timeout=10) as r:
+        props = json.loads(r.read())
+    check("/props: decision model", props.get("decision") is True, str(props.get("decision")))
+    check("/props: pictures when any request has some", props["modalities"]["vision"] or
+          not any(json.load(open(p, encoding="utf-8")).get("images") for p in requests), str(props["modalities"]))
+    with urllib.request.urlopen(url + "/decide", timeout=10) as r:
+        page = r.read().decode("utf-8")
+    check("/decide: the page", r.status == 200 and "/v1/systemone" in page)
     # refusals
     status, got = post("/v1/systemone", {"state": "x", "questions": {"q": {"type": "nope", "instructions": "?"}}})
     check("an unknown question type: 400", status == 400, str(got))

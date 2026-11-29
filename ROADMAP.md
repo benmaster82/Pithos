@@ -175,7 +175,8 @@ generates 10.0 tok/s, with a lower quality.
 
 ## 11. d1-2B decisions (experimental)
 Every question type of the model, text, JSON and pictures, on the CPU and on Vulkan (the vision
-encoder too, with F16 kernels), checked against Liquid's Python code and llama.cpp.
+encoder too, with F16 kernels), checked against Liquid's Python code and llama.cpp; the `/decide`
+page to try it in the browser.
 
 - [ ] **Videos** (Liquid's code samples frames at 2 fps, up to 768 tokens): Pithos has no video
   decoder; frames given as pictures would be a first step.
@@ -184,6 +185,9 @@ encoder too, with F16 kernels), checked against Liquid's Python code and llama.c
   and convolutions take most of the 10 s; a larger attention tile and the convolutions on the GPU.
 - [ ] **Direct3D 12 and OpenCL**: Vulkan only for now.
 - [ ] **WebP pictures**.
+- [ ] **d1 as Pandora's "System One"**: a decision model next to the chat model (two models in one
+  server, or two servers) answering quick questions before a reply is generated: does this need a
+  tool, which one, which language or topic, is the draft answer safe to send.
 
 ## Done
 - v0.8.6: Inkling 2 Mini's smallest file, UD-IQ1_M (7.5 GiB, for 12 GB of RAM): the IQ1_S and

@@ -51,6 +51,7 @@ typedef int sock_t;
 #include "speech.h"
 #include "webui_html.h"
 #include "talk_html.h"
+#include "decide_html.h"
 
 #define MAX_HEADER (64 * 1024)
 #define MAX_BODY (64 * 1024 * 1024)
@@ -2356,8 +2357,9 @@ static void handle_props(Conn *c) {
     buf_printf(&b, ",\"build_info\":\"pithos\",\"total_slots\":1,\"is_busy\":%s,\"n_ctx\":%d,\"cached_sessions\":%d,"
                    "\"agent_tools\":%d,",
                S.busy ? "true" : "false", ctx_n_ctx(S.ctx), pcache_n_files(S.pc), S.cfg.tools ? tools_count(S.cfg.tools) : 0);
-    buf_printf(&b, "\"modalities\":{\"vision\":false,\"audio\":%s,\"speech\":%s},", S.cfg.audio ? "true" : "false",
-               S.cfg.speech ? "true" : "false");
+    /* a decision model (d1) answers /v1/systemone only, pictures with its vision projector */
+    buf_printf(&b, "\"decision\":%s,\"modalities\":{\"vision\":%s,\"audio\":%s,\"speech\":%s},", S.m->decision ? "true" : "false",
+               S.cfg.vision ? "true" : "false", S.cfg.audio ? "true" : "false", S.cfg.speech ? "true" : "false");
     buf_add(&b, "\"system_info\":", -1);
     buf_json_str(&b, S.cfg.info ? S.cfg.info : "", -1);
     buf_printf(&b, ",\"default_generation_settings\":{\"n_ctx\":%d,\"params\":{\"temperature\":%g,\"top_k\":%d,"
@@ -2852,6 +2854,10 @@ static void route(Conn *c, Req *r) {
         send_body(c, 200, "text/html; charset=utf-8", (const char *)TALK_HTML, (int)sizeof(TALK_HTML) - 1);
         return;
     }
+    if (get && is_path(r->path, "/decide", "/decide.html")) {   /* questions for a decision model (/v1/systemone) */
+        send_body(c, 200, "text/html; charset=utf-8", (const char *)DECIDE_HTML, (int)sizeof(DECIDE_HTML) - 1);
+        return;
+    }
     if (get && is_path(r->path, "/health", "/v1/health")) {
         const char *ok = "{\"status\":\"ok\"}";
         send_body(c, 200, "application/json", ok, (int)strlen(ok));
@@ -2876,7 +2882,7 @@ static void route(Conn *c, Req *r) {
     if (trans || transl) { handle_transcription(c, r, transl); return; }
     if (s1 ? !S.m->decision : S.m->decision && (chat || compl || speech)) {
         send_error(c, 400, "invalid_request_error", s1 ? "/v1/systemone needs a decision model (d1)"
-                                                       : "this is a decision model (d1): send its questions to /v1/systemone");
+                                                       : "this is a decision model (d1): ask its questions at /decide or POST /v1/systemone");
         return;
     }
     char err[160];
