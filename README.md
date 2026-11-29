@@ -50,7 +50,9 @@ in 8 GB of RAM (about 22 tokens per second on the CPU alone), and the small
 [LFM3-Audio-2B](#lfm3-audio-2b-speech-input-and-output-experimental) (experimental) adds speech: it
 transcribes, translates, speaks and holds voice conversations. Two models of other families run too,
 as experimental: [Qwen3.6-35B-A3B](#qwen36-35b-a3b-experimental), the largest, and
-[Inkling 2 Mini](#inkling-2-mini-experimental), a looped mixture of experts.
+[Inkling 2 Mini](#inkling-2-mini-experimental), a looped mixture of experts. And
+[d1-2B](#d1-2b-decisions-experimental) (experimental), Liquid AI's decision model, answers typed
+questions about a text, a JSON value or a picture in one pass, each with its probabilities.
 
 **Pithos** is the engine and the server (in the myth, the *pithos* is Pandora's jar: it holds the
 model). **Pandora** is the agent in the web interface.
@@ -459,6 +461,68 @@ Keep about 1 GB more than the file free on the disk. License: Apache 2.0 (see th
 build/pithos -m models/Inkling-2-Mini-UD-IQ3_XXS.gguf -i
 build/pithos -m models/Inkling-2-Mini-UD-IQ3_XXS.gguf --server --open
 ```
+
+### d1-2B: decisions (experimental)
+[LiquidAI/d1-2B](https://huggingface.co/LiquidAI/d1-2B) is a decision model, not a chat model: it
+reads a state (a text, any JSON value, or nothing) with its pictures, and answers named questions in
+one forward pass, each with the probability of every possible answer. Nothing is generated, so an
+answer always has the shape its question asks for. It is built on LFM3 (24 layers, 2 billion
+parameters) with LFM3-VL's vision encoder. Pithos answers every type of question it was trained for:
+
+| Type | The question | The answer |
+|---|---|---|
+| `noul` | yes or no (optional `criteria`: what yes and no mean) | `noul`: P(yes) |
+| `choice` | one of the `criteria` (`{"name": "description"}`); `"multiple": true` for any of them | `choice`, `confidence` and the probabilities; with `multiple`, `choices` and P(yes) of each |
+| `score` | a level of 2 to 10 (`criteria`, lowest first) | `score` (the median level), `confidence`, the probabilities |
+| `text`, `number`, `date` | a value written in the state (`unit` for a number) | the value as the caller wrote it and its `span` (characters), its `path` in a JSON state, `found`; a number or a date parsed (currencies, decimal marks, scale words, dates in 16 languages) |
+| `number` with `range` (and `step`) | an estimate | `number` (the median) and an 80% `interval` |
+| `box`, `boxes` | where something is in the picture, or every instance (`max` 1 to 16) | edges as fractions of the picture (`top`, `bottom`, `left`, `right`), `found`, `confidence` |
+
+Requests and answers have the format of Liquid's API and of llama-server's `/v1/systemone`:
+
+```
+build/pithos -m models/d1-2B-Q4_K_M.gguf --decide request.json
+build/pithos -m models/d1-2B-Q4_K_M.gguf --server        # POST /v1/systemone
+```
+
+```json
+{"state": "I was charged twice this month, please refund one of them.",
+ "images": ["data:image/jpeg;base64,..."],
+ "questions": {
+   "refund": {"type": "noul", "instructions": "Is the customer asking for a refund?"},
+   "team":   {"type": "choice", "instructions": "Which team should handle this?",
+              "criteria": {"billing": "Charges, refunds, invoices", "technical": "App or site faults"}},
+   "amount": {"type": "number", "instructions": "How much was charged twice?"}}}
+```
+
+`images` holds PNG or JPEG pictures as data URLs (from the command line, also file paths); they need
+the vision projector `mmproj-d1-2B-F16.gguf` next to the model (or `--mmproj`). Use the F16 one: the
+Q8_0 projector reads pictures a few percent off (Pithos says so), and the BF16 one is refused. Up to 16
+questions are read together after their state, as the model was trained (`--set-size N`, or
+`"set_size"` in the request; 1: each question in its own pass, as llama.cpp reads them). The model is
+not meant for questions that need knowledge the state does not hold.
+
+`bash build.sh --download-model=d1-2b` fetches both files (1.1 GB and 0.4 GB, license LFM1.0). On a
+discrete NVIDIA GPU the whole pass runs on Vulkan, the vision encoder too:
+
+| d1-2B on the reference laptop | Vulkan (default here) | CPU only (`--gpu off`) |
+|---|---:|---:|
+| 9 questions over a 421-token text | 1.4 s | 4.5 s |
+| 6 questions over a 1,305-token JSON state | 6.2 s | 23 s |
+| a 640 x 480 picture and one question | 2.5 s | 7.9 s |
+
+Validated against Liquid's own Python code (bf16) and llama.cpp b12179: the same tokens for every
+request (text, JSON, special tokens in the text, pictures); the same answers for every question except
+a box edge 2.8% of the picture off and estimates over 100+ values, whose 10% and 90% points move with
+the 4-bit weights (the distributions agree within 0.05); probabilities within 0.011 of llama.cpp's.
+The pictures decode and resize to the same pixels as Python's (PIL and torchvision), the vision
+encoder's outputs are within 1e-5 of Liquid's float32 ones, and the value parser gives the same
+results as Liquid's `parsing.py` on 52,000 test cases.
+
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| `d1-2B-Q4_K_M.gguf` | 1,099,629,888 | `adca5789ad30ae6027e8e936749bb9f19673097492ab26fa1c5b69643ca50b4b` |
+| `mmproj-d1-2B-F16.gguf` | 378,995,744 | `c54d0c0cc66c7e5b6b516204cab556e41d1da9e9cd970245a57d7b509af68ab3` |
 
 ## Results
 
@@ -902,6 +966,8 @@ dependency-free HTTP server (Winsock / POSIX sockets) with:
     `tools` / `tool_calls`, `stop`, `stream_options.include_usage` and
     `chat_template_kwargs.preserve_thinking`, the reasoning controls described below;
   - `POST /v1/completions` and `GET /v1/models`;
+  - with a decision model ([d1-2B](#d1-2b-decisions-experimental)), `POST /v1/systemone` instead of
+    the chat endpoints: named questions over a state and its pictures, llama-server's format;
   - like llama-server, also `GET /health`, `GET /props`, `POST /tokenize`, `POST /apply-template`
     and the `timings` / `prompt_progress` fields (`return_progress: true`);
   - with [LFM3-Audio](#lfm3-audio-2b-speech-input-and-output-experimental) and its projector next to it, speech:
@@ -1136,7 +1202,9 @@ checkpoint and only processes the rest:
 | `-i` | interactive chat (default without a prompt). Commands `/reset`, `/exit` |
 | `-s TEXT` | system prompt |
 | `--audio FILE` | a WAV file the model hears before the prompt (LFM3-Audio); without `-p`, the audio alone is the message |
-| `--mmproj FILE` | the audio projector (default: `mmproj-<model name>*.gguf` next to the model) |
+| `--mmproj FILE` | the audio or vision projector (default: `mmproj-<model name>*.gguf` next to the model) |
+| `--decide FILE` | a decision model ([d1-2B](#d1-2b-decisions-experimental)): answer the request in FILE (JSON: `state`, `images`, `questions`) |
+| `--set-size N` | decision models: questions read together after their state (default 16; 1: one a pass) |
 | `--tts TEXT`, `-o FILE` | speak TEXT into a 24 kHz WAV file (LFM3-Audio; default `speech.wav`) |
 | `--tts-voice V`, `--tts-lang L`, `--tts-temp F` | `female` (default) or `male`; the language as an ISO code (`en`, `it`, `fr`, ...); the temperature of the speech codes (default 1.0) |
 | `--raw` | plain text completion without the template |
@@ -1268,6 +1336,10 @@ for each of the 30 convolution layers.
 | `src/speech.c` | LFM3-Audio speech output: the depth decoder (MaskGIT), the LiquidCodec decoder, inverse STFT, WAV |
 | `src/mp3.c` | MP3 output through the system's encoder, loaded at run time (Media Foundation, libmp3lame) |
 | `src/pcache.c` | prompt reuse: recurrent-state checkpoints, sessions on disk |
+| `src/decide.c`, `src/decide_calib.h` | decision models (d1): the prompt, question packing, the answers read at their slots (option tokens, pointers into the state, box edges), d1-2B's calibration tables |
+| `src/values.c` | numbers and dates written in a text, as Liquid's `parsing.py` reads them |
+| `src/image.c` | PNG and JPEG (baseline, progressive, CMYK) decoding and bicubic resizing, the same pixels as PIL and torchvision |
+| `src/vision.c` | the LFM3-VL vision encoder and projector of an mmproj file (CPU, or Vulkan with F16 kernels) |
 | `src/tools.c`, `src/proc.c` | agent tools (files, web, shell commands, background processes), MCP client (JSON-RPC over stdio), child processes with pipes |
 | `src/agent.c` | terminal agent: conversation, approvals, safe / autonomous modes (talks to the server in-process) |
 | `web/index.html` | web interface (embedded into `src/webui_html.h` by `tools/embed.py`) |
@@ -1410,6 +1482,11 @@ for each of the 30 convolution layers.
   CPU): 30.52 vs 30.34, a gap like LFM3-1.7B's on the same text (16.15 vs 16.00). On short texts
   (about 1,000 tokens) MoE perplexity moves by ±2% with rounding alone (scalar against AVX2
   kernels), so compare on longer ones.
+- d1-2B: the [d1-2B section](#d1-2b-decisions-experimental). `build\test_values.exe CASES.json`
+  against `python tests/values_ref.py parsing.py CASES.json` (the same lines); `python
+  tests/image_ref.py build\test_image.exe FOLDER [W H ...]`: every picture of a folder decoded and
+  resized against PIL; `python tests/test_systemone.py pithos.exe d1-2B.gguf REQUEST.json...`:
+  `/v1/systemone` (which it starts) against `--decide`, and its refusals.
 - `python tests/test_server.py` (with the server running): template against Jinja2, answers,
   streaming, prompt reuse across turns, tool calls, completions, stop strings, errors.
 - `python tests/versus.py [ROUNDS] [llama.cpp|llama.cpp-cuda]`: head-to-head with llama-server
@@ -1454,12 +1531,14 @@ for each of the 30 convolution layers.
 | `PITHOS_CL_FAIL=N` | OpenCL: simulate a GPU failure at the Nth generated token, to test the fallback to the CPU |
 | `PITHOS_SPEECH_DUMP=PREFIX`, `PITHOS_SPEECH_ORDER=fixed`, `PITHOS_SPEECH_PROFILE=1` | `--tts`: write the hidden states, codes, logits, codec output and audio of every frame (`PREFIX.hid`, `.codes`, `.logits`, `.polar`, `.pcm`); reveal the codebooks in a fixed order (for comparisons); print the time per frame of each part |
 | `PITHOS_AUDIO_DUMP=PREFIX` | `--audio`: write the log-mel features, the encoder input and output and the embeddings as raw f32 files `PREFIX.mel`, `.pre`, `.hid`, `.emb` |
+| `PITHOS_DECIDE_DEBUG=1` | decision models: print each sequence's tokens, slots, option codes and question text, and the probabilities of the options |
+| `PITHOS_VISION_DUMP=PREFIX`, `PITHOS_VISION_PROF=1` | pictures: write the processor's pixel values, the vision encoder's output and the embeddings as raw f32 files `PREFIX.pixels`, `.tower`, `.features`; print the encoder's time |
 
 ## Limitations
 Planned improvements, in order of priority, are in [ROADMAP.md](ROADMAP.md).
 
 - Only the `lfm2` / `lfm2moe` / `lfm3` architectures, plus `qwen35moe` and `inkling2_loop`
-  (experimental). Formats: the K-quants Q4_K to Q6_K, Q8_0, Q5_0, Q4_0, NVFP4, the IQ2 / IQ3 / IQ4
+  (experimental), and LFM3's decision model d1 with its vision projector. Formats: the K-quants Q4_K to Q6_K, Q8_0, Q5_0, Q4_0, NVFP4, the IQ2 / IQ3 / IQ4
   codebooks, F16 and F32; on the GPU, for the LFM models, only Q4_K and Q6_K. With OpenCL only decoding runs on the GPU, and the prompt
   is read on the CPU. Direct3D 12 runs the whole forward pass of dense models only: for MoE models
   it takes just the prompt matmuls. `--ppl` (logits of every token) uses its matmuls-only path.
@@ -1486,7 +1565,11 @@ Planned improvements, in order of priority, are in [ROADMAP.md](ROADMAP.md).
   MP3; one audio request at a time (others wait). The model's own spoken answers are English only;
   other languages go through transcription and speech synthesis. In a spoken conversation the
   model hears the last three exchanges again at each turn (their audio is not kept in the prompt
-  cache). No vision models.
+  cache). Pictures are read by the decision model d1-2B only; the chat models take none.
+- d1-2B: pictures as PNG or JPEG (no WebP, no YCCK JPEG test file); no videos and no spoken
+  questions yet (Liquid's own code takes both); a large picture (1.6 megapixels, d1's cap) takes about
+  10 s on the reference laptop, most of it the vision encoder's attention and convolutions. The
+  calibration tables are d1-2B's own, embedded in Pithos (the GGUF file has only the temperature).
 
 ## License
 Pithos is released under the [MIT License](LICENSE). The license covers the engine's code only; the

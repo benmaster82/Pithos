@@ -173,6 +173,18 @@ generates 10.0 tok/s, with a lower quality.
   2.9 times, because each extra token needs other experts, many of them on the CPU); it would pay
   where every expert fits in VRAM.
 
+## 11. d1-2B decisions (experimental)
+Every question type of the model, text, JSON and pictures, on the CPU and on Vulkan (the vision
+encoder too, with F16 kernels), checked against Liquid's Python code and llama.cpp.
+
+- [ ] **Videos** (Liquid's code samples frames at 2 fps, up to 768 tokens): Pithos has no video
+  decoder; frames given as pictures would be a first step.
+- [ ] **Spoken questions** (an audio clip as the instructions).
+- [ ] **A faster vision encoder for large pictures**: at 1.6 megapixels its attention (6,400 patches)
+  and convolutions take most of the 10 s; a larger attention tile and the convolutions on the GPU.
+- [ ] **Direct3D 12 and OpenCL**: Vulkan only for now.
+- [ ] **WebP pictures**.
+
 ## Done
 - v0.8.6: Inkling 2 Mini's smallest file, UD-IQ1_M (7.5 GiB, for 12 GB of RAM): the IQ1_S and
   Q2_0 formats on the CPU (AVX2) and on Vulkan, `build.sh --download-model=inkling-2-mini-iq1m`.
