@@ -32,7 +32,7 @@
 #include <sys/auxv.h>
 #endif
 
-#define VERSION "0.8.6"
+#define VERSION "0.9.0"
 
 typedef struct {
     const char *model, *prompt, *system, *kernels, *tokenize, *ppl, *decide;

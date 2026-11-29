@@ -190,6 +190,9 @@ page to try it in the browser.
   tool, which one, which language or topic, is the draft answer safe to send.
 
 ## Done
+- v0.9.0: d1-2B (experimental), a decision model: every question type, text, JSON and pictures
+  (PNG and JPEG decoders, LFM3-VL's vision encoder on the CPU and on Vulkan), `POST /v1/systemone`,
+  `--decide`, the `/decide` page, `build.sh --download-model=d1-2b`.
 - v0.8.6: Inkling 2 Mini's smallest file, UD-IQ1_M (7.5 GiB, for 12 GB of RAM): the IQ1_S and
   Q2_0 formats on the CPU (AVX2) and on Vulkan, `build.sh --download-model=inkling-2-mini-iq1m`.
 - v0.8.5: Inkling 2 Mini (experimental), on the CPU and with Vulkan (every layer on the GPU, the
