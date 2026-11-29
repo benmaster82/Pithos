@@ -89,6 +89,14 @@ Vision *vision_load(const char *mmproj, ThreadPool *pool, int lm_dim, char *err,
                  fp(v, NM("conv2d_spatial.weight"), 9 * v->D, &L->conv_w, err, errlen);
     }
 #undef NM
+    /* the layers' matrices: F16 as Liquid publishes them, or Q8_0 (its activations rounded to int8:
+     * a few percent off in the embeddings); BF16 has no kernel here */
+    if (ok && v->L[0].gate.type == GGML_BF16) {
+        snprintf(err, errlen, "%s: a BF16 vision projector, which Pithos does not read: use the F16 one (mmproj-d1-2B-F16.gguf)", mmproj);
+        ok = 0;
+    }
+    if (ok && v->L[0].gate.type != GGML_F16 && v->L[0].gate.type != GGML_F32)
+        fprintf(stderr, "note: a quantized vision projector reads pictures less precisely than the F16 one\n");
     ok = ok && fp(v, "v.embedding_norm.weight", v->D, &v->emb_norm, err, errlen) &&
          fp(v, "mm.input_norm.weight", v->D, &v->pn_w, err, errlen) && fp(v, "mm.input_norm.bias", v->D, &v->pn_b, err, errlen) &&
          model_mat(&v->m, "mm.0.weight", &v->mm0, err, errlen) && model_mat(&v->m, "mm.2.weight", &v->mm2, err, errlen) &&
@@ -158,9 +166,10 @@ int vision_size(int w, int h, int max_pixels, int *rw, int *rh) {
 
 /* ------------------------------------------------------------------ the encoder */
 
+/* out = x times w, 32 rows of x at a time: they stay in cache while every row of w passes */
 static void mm(Vision *v, const Mat *w, const float *x, int n, float *out) {
-    for (int i = 0; i < n; i += 512) {
-        const int k = n - i < 512 ? n - i : 512;
+    for (int i = 0; i < n; i += 32) {
+        const int k = n - i < 32 ? n - i : 32;
         ctx_matmul(v->c, w, x + (size_t)i * w->cols, k, out + (size_t)i * w->rows);
     }
 }
@@ -238,10 +247,7 @@ static void attn_task(void *arg, int task, int tid) {
         const float *q = w->q + (size_t)n * qs + h * hd;
         float mx = -1e30f;
         for (int j = 0; j < N; j++) {
-            const float *k = w->k + (size_t)j * ks + kh * hd;
-            float d = 0;
-            for (int i = 0; i < hd; i++) d += q[i] * k[i];
-            s[j] = d * scale;
+            s[j] = KS.dot_f32(q, w->k + (size_t)j * ks + kh * hd, hd) * scale;
             if (s[j] > mx) mx = s[j];
         }
         double sum = 0;
@@ -256,6 +262,30 @@ static void attn_task(void *arg, int task, int tid) {
         for (int i = 0; i < hd; i++) o[i] = acc[i] * inv;
     }
     free(s);
+}
+
+/* row-wise work on the threads: RMSNorm of x into h (w set), x += y, or the SwiGLU (gu = silu(gu) * up) */
+typedef struct { Work *w; int op; const float *norm; float *x, *h, *y, *gu, *up; int cols; } RowJob;
+
+static void row_task(void *arg, int task, int tid) {
+    (void)tid;
+    const RowJob *r = (const RowJob *)arg;
+    const int D = r->w->v->D, N = r->w->N, n0 = task * 64, n1 = n0 + 64 < N ? n0 + 64 : N;
+    for (int n = n0; n < n1; n++) {
+        if (r->op == 0) rms(r->h + (size_t)n * D, r->x + (size_t)n * D, r->norm, D, r->w->v->m.eps);
+        else if (r->op == 1)
+            for (int i = 0; i < D; i++) r->x[(size_t)n * D + i] += r->y[(size_t)n * D + i];
+        else
+            for (int i = 0; i < r->cols; i++) {
+                float *g = r->gu + (size_t)n * r->cols + i;
+                *g = *g / (1.0f + expf(-*g)) * r->up[(size_t)n * r->cols + i];
+            }
+    }
+}
+
+static void rows(Work *w, int op, const float *norm, float *x, float *h, float *y, float *gu, float *up, int cols) {
+    RowJob r = { w, op, norm, x, h, y, gu, up, cols };
+    pool_run(w->v->pool, row_task, &r, (w->N + 63) / 64);
 }
 
 static void dump(const char *what, const float *x, size_t n) {
@@ -331,7 +361,7 @@ float *vision_embed(Vision *v, const Image *im, int max_pixels, int *n_tokens, c
     for (int l = 0; l < v->n_layer; l++) {
         const VLayer *L = &v->L[l];
         w.l = l;
-        for (n = 0; n < N; n++) rms(h + (size_t)n * D, x + (size_t)n * D, L->ln1, D, v->m.eps);
+        rows(&w, 0, L->ln1, x, h, NULL, NULL, NULL, 0);
         if (L->attn) {
             mm(v, &L->q, h, N, q);
             mm(v, &L->k, h, N, k);
@@ -348,15 +378,15 @@ float *vision_embed(Vision *v, const Image *im, int max_pixels, int *n_tokens, c
             free(g);
             w.y = y;
         }
-        for (size_t i = 0; i < (size_t)N * D; i++) x[i] += y[i];
-        for (n = 0; n < N; n++) rms(h + (size_t)n * D, x + (size_t)n * D, L->ln2, D, v->m.eps);
+        rows(&w, 1, NULL, x, NULL, y, NULL, NULL, 0);
+        rows(&w, 0, L->ln2, x, h, NULL, NULL, NULL, 0);
         const int F = v->ff;
         float *gu = t, *up = t + (size_t)N * F;
         mm(v, &L->gate, h, N, gu);
         mm(v, &L->up, h, N, up);
-        for (size_t i = 0; i < (size_t)N * F; i++) gu[i] = gu[i] / (1.0f + expf(-gu[i])) * up[i];
+        rows(&w, 2, NULL, NULL, NULL, NULL, gu, up, F);
         mm(v, &L->down, gu, N, y);
-        for (size_t i = 0; i < (size_t)N * D; i++) x[i] += y[i];
+        rows(&w, 1, NULL, x, NULL, y, NULL, NULL, 0);
     }
     dump("tower", x, (size_t)N * D);
 
