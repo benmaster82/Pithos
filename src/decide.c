@@ -729,7 +729,10 @@ static int string_paths(const char *t, int n, int at, const char *path, Position
     if (t[at] == '"') {
         const int e = str_end(t, n, at);
         if (ps->n_str % 64 == 0) ps->str = (Str *)realloc(ps->str, sizeof(Str) * (size_t)(ps->n_str + 64));
-        ps->str[ps->n_str++] = (Str){ at + 1, e - 1, strdup(path) };
+        const size_t pl = strlen(path) + 1;
+        char *copy = (char *)malloc(pl);
+        memcpy(copy, path, pl);
+        ps->str[ps->n_str++] = (Str){ at + 1, e - 1, copy };
         return e;
     }
     while (at < n && t[at] != ',' && t[at] != '}' && t[at] != ']' && t[at] != '\n') at++;
