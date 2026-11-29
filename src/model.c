@@ -552,6 +552,25 @@ int model_load_audio_encoder(Model *m, const char *path, char *err, int errlen) 
     return model_load_lfm_part(m, path, "a.blk.", "a.post_ln.weight", window, 0, err, errlen);
 }
 
+/* An LFM3-VL vision projector (mmproj, projector type lfm3vl) as a Model without layers: its
+ * tensors, read by name (vision.c runs them) */
+int model_load_vision_encoder(Model *m, const char *path, char *err, int errlen) {
+    memset(m, 0, sizeof(*m));
+    if (!gguf_open(&m->gguf, path, err, errlen)) return 0;
+    uint64_t pl = 0;
+    const char *pt = gguf_get_str(&m->gguf, "clip.vision.projector_type", &pl);
+    if (!pt || pl != 6 || memcmp(pt, "lfm3vl", 6)) {
+        snprintf(err, errlen, "%s: not an LFM3-VL vision projector", path);
+        gguf_close(&m->gguf);
+        return 0;
+    }
+    snprintf(m->arch, sizeof(m->arch), "lfm3vl");
+    m->dim = (int)gguf_get_int(&m->gguf, "clip.vision.embedding_length", 0);
+    m->n_layer = 0;   /* no Layer entries: vision.c holds its own */
+    m->eps = (float)gguf_get_float(&m->gguf, "clip.vision.attention.layer_norm_epsilon", 1e-5);
+    return m->dim > 0;
+}
+
 int model_load_lfm_part(Model *m, const char *path, const char *prefix, const char *final_norm, int window, int bidir,
                         char *err, int errlen) {
     memset(m, 0, sizeof(*m));

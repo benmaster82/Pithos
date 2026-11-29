@@ -6,17 +6,20 @@
 #include "json.h"
 #include "model.h"
 #include "tokenizer.h"
+#include "vision.h"
 
-#define DECIDE_SET_SIZE 16      /* questions read together after their state (d1_set_size) */
+#define DECIDE_SET_SIZE 16          /* questions read together after their state (d1_set_size) */
+#define DECIDE_MAX_PIXELS 1638400   /* a picture's pixel budget (d1_vision_max_pixels) */
 
-/* A request {"state": text or any JSON value or null, "questions": {name: question}}, the
- * questions noul, choice (also multiple), score, and the typed text, number and date read from the
- * state, a number with a "range" estimated (Liquid's schema; box and boxes, which read a picture,
- * are refused). out receives
+/* A request {"state": text or any JSON value or null, "images": [pictures], "questions": {name:
+ * question}}, the questions noul, choice (also multiple), score, the typed text, number and date
+ * read from the state, a number with a "range" estimated, and box and boxes found in the one
+ * picture (Liquid's schema). A picture is a data URL (base64 PNG or JPEG), or with allow_paths a
+ * file; vis reads them (NULL: the request may hold none). out receives
  * {"answers": {name: answer}, "usage": {"input_tokens": n, "output_tokens": 0}}.
  * set_size: questions packed after one state (1: each question its own pass, as llama.cpp reads
  * them). Returns 1, or 0 with err: a request to change (bad), or a sequence longer than the batch. */
-int decide_json(Context *c, const Model *m, const Tokenizer *tk, const Json *req, int set_size, Buf *out, int *bad,
-                char *err, int errlen);
+int decide_json(Context *c, const Model *m, const Tokenizer *tk, Vision *vis, const Json *req, int set_size, int allow_paths,
+                Buf *out, int *bad, char *err, int errlen);
 
 #endif

@@ -116,6 +116,8 @@ typedef struct {
 int  model_load(Model *m, const char *path, char *err, int errlen);
 /* the speech encoder of an LFM3-Audio mmproj file, as a Model without vocabulary */
 int  model_load_audio_encoder(Model *m, const char *path, char *err, int errlen);
+/* the vision encoder of an LFM3-VL / d1 mmproj file: its tensors only (vision.c) */
+int  model_load_vision_encoder(Model *m, const char *path, char *err, int errlen);
 /* A stack of LFM2 / LFM3 blocks of an mmproj file, as a Model without vocabulary: the tensors
  * <prefix><layer>.{ln1,ln2,attn_*,conv_*,ffn_*,attn_post_norm,ffn_post_norm}, sizes read from them,
  * NEOX RoPE base 1e6 on every head dimension. window > 0: every attention layer sees the last

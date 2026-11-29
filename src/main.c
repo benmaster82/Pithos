@@ -230,7 +230,7 @@ static void usage(void) {
         "  -s, --system TEXT       system prompt\n"
         "      --audio FILE        a WAV file the model hears before the prompt (LFM3-Audio), e.g. with\n"
         "                          -s \"Perform ASR in English.\" for a transcription\n"
-        "      --mmproj FILE       the audio projector (default: the mmproj-*.gguf next to the model)\n"
+        "      --mmproj FILE       the audio or vision projector (default: the mmproj-*.gguf next to the model)\n"
         "      --tts TEXT          speak TEXT into a WAV file (LFM3-Audio), see -o, --tts-voice, --tts-lang\n"
         "      --tts-voice V       female (default) or male\n"
         "      --tts-lang L        language of the speech: en (default), it, fr, de, es, pt, ... (ISO code)\n"
@@ -1217,6 +1217,13 @@ static int real_main(int argc, char **argv) {
         }
     }
     if (au && !a.audio) fprintf(stderr, "audio input: on%s (%s)\n", srv_speech ? ", speech output: on" : "", mp);
+    /* a decision model reads pictures with the vision projector next to it, or given with --mmproj */
+    Vision *vis = NULL;
+    if (m.decision && find_mmproj(a.model, a.mmproj, mp, sizeof(mp))) {
+        vis = vision_load(mp, pool, m.dim, err, sizeof(err));
+        if (!vis) { fprintf(stderr, "error: %s\n", err); return 1; }
+        fprintf(stderr, "pictures: on (%s)\n", mp);
+    }
     if (a.tts) {
         if (e.tok_audio < 0 || !find_mmproj(a.model, a.mmproj, mp, sizeof(mp))) {
             fprintf(stderr, "error: --tts needs LFM3-Audio and its mmproj-*.gguf next to the model (see --mmproj)\n");
@@ -1290,6 +1297,7 @@ static int real_main(int argc, char **argv) {
         sc.think_budget = a.think_budget;
         sc.audio = au;
         sc.speech = srv_speech;
+        sc.vision = vis;
         Tools *tools = NULL;
         if (a.tools || a.agent) {
             ToolsConfig tc = tools_config(&a);
@@ -1341,7 +1349,7 @@ static int real_main(int argc, char **argv) {
         int bad;
         const double td = time_sec();
         memset(ctx_stats(ctx), 0, sizeof(Stats));
-        if (decide_json(ctx, &m, tk, req, a.set_size, &out, &bad, err, sizeof(err))) {
+        if (decide_json(ctx, &m, tk, vis, req, a.set_size, 1, &out, &bad, err, sizeof(err))) {
             printf("%.*s\n", out.n, out.s);
             if (a.stats) {
                 fprintf(stderr, "[decision: %.3f s]\n", time_sec() - td);

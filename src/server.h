@@ -25,6 +25,7 @@ typedef struct {
     int think_budget;           /* default reasoning: THINK_FULL, THINK_OFF or a token budget */
     struct Audio *audio;        /* speech input (LFM3-Audio): input_audio parts, /v1/audio/transcriptions */
     struct Speech *speech;      /* speech output (LFM3-Audio): /v1/audio/speech */
+    struct Vision *vision;      /* pictures of a decision model (d1): "images" of /v1/systemone */
 } ServerConfig;
 
 /* Reasoning control. THINK_FULL: the model reasons as long as it wants (the template default);

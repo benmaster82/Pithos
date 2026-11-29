@@ -7,7 +7,7 @@ setlocal enabledelayedexpansion
 cd /d "%~dp0"
 if not exist build mkdir build
 
-set SRC=src\main.c src\model.c src\gguf.c src\tokenizer.c src\sampler.c src\quant.c src\platform.c src\quant_neon.c src\gpu_opencl.c src\gpu_d3d12.c src\gpu_vulkan.c src\json.c src\pcache.c src\server.c src\proc.c src\tools.c src\agent.c src\audio.c src\speech.c src\mp3.c src\decide.c src\values.c
+set SRC=src\main.c src\model.c src\gguf.c src\tokenizer.c src\sampler.c src\quant.c src\platform.c src\quant_neon.c src\gpu_opencl.c src\gpu_d3d12.c src\gpu_vulkan.c src\json.c src\pcache.c src\server.c src\proc.c src\tools.c src\agent.c src\audio.c src\speech.c src\mp3.c src\decide.c src\values.c src\image.c src\vision.c
 set WANT=
 set TEST=
 for %%a in (%*) do (
@@ -40,6 +40,7 @@ if defined TEST (
     gcc %CFLAGS% tests\test_vk.c src\gpu_vulkan.c src\model.c src\gguf.c src\tokenizer.c src\quant.c src\platform.c src\gpu_opencl.c src\gpu_d3d12.c build\quant_avx2.o build\quant_avx.o -o build\test_vk.exe -lm || goto fail
     gcc %CFLAGS% tests\test_shell.c src\tools.c src\proc.c src\platform.c src\json.c -o build\test_shell.exe -lm || goto fail
     gcc %CFLAGS% tests\test_values.c src\values.c src\json.c -o build\test_values.exe -lm || goto fail
+    gcc %CFLAGS% tests\test_image.c src\image.c -o build\test_image.exe -lm || goto fail
 )
 goto ok
 
@@ -63,6 +64,7 @@ if defined TEST (
     cl %CLFLAGS% tests\test_vk.c src\gpu_vulkan.c src\model.c src\gguf.c src\tokenizer.c src\quant.c src\platform.c src\gpu_opencl.c src\gpu_d3d12.c build\quant_avx2.obj build\quant_avx.obj /Fobuild\ /Febuild\test_vk.exe /link /LTCG || goto fail
     cl %CLFLAGS% tests\test_shell.c src\tools.c src\proc.c src\platform.c src\json.c /Fobuild\ /Febuild\test_shell.exe /link /LTCG || goto fail
     cl %CLFLAGS% tests\test_values.c src\values.c src\json.c /Fobuild\ /Febuild\test_values.exe /link /LTCG || goto fail
+    cl %CLFLAGS% tests\test_image.c src\image.c /Fobuild\ /Febuild\test_image.exe /link /LTCG || goto fail
 )
 goto ok
 

@@ -6,7 +6,7 @@
 CC      ?= cc
 CFLAGS  ?= -O3 -std=c11 -Wall -Wextra -Wno-unused-parameter
 SRC      = src/main.c src/model.c src/gguf.c src/tokenizer.c src/sampler.c src/quant.c src/platform.c \
-           src/quant_neon.c src/gpu_opencl.c src/gpu_d3d12.c src/gpu_vulkan.c src/json.c src/pcache.c src/server.c src/proc.c src/tools.c src/agent.c src/audio.c src/speech.c src/mp3.c src/decide.c src/values.c
+           src/quant_neon.c src/gpu_opencl.c src/gpu_d3d12.c src/gpu_vulkan.c src/json.c src/pcache.c src/server.c src/proc.c src/tools.c src/agent.c src/audio.c src/speech.c src/mp3.c src/decide.c src/values.c src/image.c src/vision.c
 BUILD    = build
 UNAME_S := $(shell uname -s 2>/dev/null)
 UNAME_M := $(shell uname -m 2>/dev/null)
@@ -63,6 +63,7 @@ test: all
 	$(CC) $(CFLAGS) $(ARCHFLAGS) tests/test_vk.c src/gpu_vulkan.c src/model.c src/gguf.c src/tokenizer.c src/quant.c src/platform.c src/quant_neon.c src/gpu_opencl.c src/gpu_d3d12.c $(EXTRA_OBJ) -o $(BUILD)/test_vk$(EXE) $(LDLIBS)
 	$(CC) $(CFLAGS) tests/test_shell.c src/tools.c src/proc.c src/platform.c src/json.c -o $(BUILD)/test_shell$(EXE) $(LDLIBS)
 	$(CC) $(CFLAGS) tests/test_values.c src/values.c src/json.c -o $(BUILD)/test_values$(EXE) $(LDLIBS)
+	$(CC) $(CFLAGS) tests/test_image.c src/image.c -o $(BUILD)/test_image$(EXE) $(LDLIBS)
 
 # regenerate embedded sources (needs Python; outputs are committed)
 gen:

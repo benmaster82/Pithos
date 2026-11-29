@@ -29,7 +29,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { Q_NOUL, Q_CHOICE, Q_SCORE, Q_READ, Q_EST, Q_MULTI };
+enum { Q_NOUL, Q_CHOICE, Q_SCORE, Q_READ, Q_EST, Q_MULTI, Q_BOX, Q_BOXES };
+
+#define EDGE_VALUES 1000     /* a box edge: the thousandths 0..999, one token each (box.py THOUSANDTHS) */
+#define INSTANCES 16         /* a boxes question's blocks without "max" (prompt 1) */
 
 #define LEAD "<|im_end|>\n<|im_start|>assistant\n<think></think>"
 #define BOS_USER "<|startoftext|><|im_start|>user\n"
@@ -51,6 +54,9 @@ typedef struct {
     /* an estimate */
     double low, high, step;
     int size, numbers, high_int;
+    /* a box (1 block) or boxes: each block's P(present) and its four edges' distributions */
+    int blocks;
+    double *bp, *be;            /* [blocks], [blocks][4][EDGE_VALUES] */
 } Question;
 
 /* ------------------------------------------------------------------ tokens */
@@ -298,13 +304,31 @@ static int yes_no(const Tokenizer *tk, int *ids, int *nid) {
     return nid[0] && nid[1];
 }
 
+/* a box edge's readout: each thousandth 0..999 as the tokenizer writes it, plain and after a space */
+static struct { const Tokenizer *tk; int ids[EDGE_VALUES * 4], nid[EDGE_VALUES]; } edge;
+
+static int edge_ids(const Tokenizer *tk) {
+    if (edge.tk == tk) return 1;
+    for (int i = 0; i < EDGE_VALUES; i++) {
+        char d[8], sp[9];
+        snprintf(d, sizeof(d), "%d", i);
+        snprintf(sp, sizeof(sp), " %d", i);
+        const char *f[2] = { d, sp };
+        edge.nid[i] = forms(tk, f, 2, edge.ids + 4 * i, 0);
+        if (!edge.nid[i] || one_token(tk, d) < 0) return 0;
+    }
+    edge.tk = tk;
+    return 1;
+}
+
 /* ------------------------------------------------------------------ questions */
 
 static int is_number(const Json *j) { return j && j->t == J_NUM; }
 
 /* the answer markers after the assistant header: "name:" each on its line, read at their colon
  * tokens (prompt.py marked_suffix) */
-static int marked(const Tokenizer *tk, Question *q, Buf *s, const char *const *names, int n, char *err, int errlen) {
+static int marked(const Tokenizer *tk, Question *q, Buf *s, const char *const *names, int n, const char *after, char *err,
+                  int errlen) {
     int ends[256];
     if (n > 256) { snprintf(err, errlen, "at most 256 answer slots a question"); return 0; }
     for (int i = 0; i < n; i++) {
@@ -312,6 +336,17 @@ static int marked(const Tokenizer *tk, Question *q, Buf *s, const char *const *n
         add_plain(s, names[i], (int)strlen(names[i]));
         buf_add(s, ":", 1);
         ends[i] = s->n;
+    }
+    if (after) {   /* white space the last colon takes where the tokenizer writes the two as one token */
+        Buf t = { 0 };
+        buf_add(&t, s->s, s->n);
+        buf_add(&t, after, -1);
+        int na, *ia = enc(tk, t.s, t.n, &na), l = 0;
+        const char *p = na ? tok_piece(tk, ia[na - 1], &l) : "";
+        while (l > 0 && (p[l - 1] == ' ' || p[l - 1] == '\n' || p[l - 1] == '\t' || p[l - 1] == '\r')) l--;
+        if (l > 0 && p[l - 1] == ':') buf_add(s, after, -1);
+        free(ia);
+        buf_free(&t);
     }
     int nt, *ids = enc(tk, s->s, s->n, &nt);
     int *o = token_offsets(tk, ids, nt, s->s, s->n);
@@ -342,10 +377,9 @@ static int read_question(const Tokenizer *tk, Question *q, char *err, int errlen
     else if (!strcmp(type, "score")) q->kind = Q_SCORE;
     else if (!strcmp(type, "text") || !strcmp(type, "date")) q->kind = Q_READ;
     else if (!strcmp(type, "number")) q->kind = range ? Q_EST : Q_READ;
-    else if (!strcmp(type, "box") || !strcmp(type, "boxes")) {
-        snprintf(err, errlen, "\"%s\" questions read a picture, which Pithos does not take yet", type);
-        return 0;
-    } else { snprintf(err, errlen, "\"type\" is one of noul, choice, score, text, number, date, box, boxes"); return 0; }
+    else if (!strcmp(type, "box")) q->kind = Q_BOX;
+    else if (!strcmp(type, "boxes")) q->kind = Q_BOXES;
+    else { snprintf(err, errlen, "\"type\" is one of noul, choice, score, text, number, date, box, boxes"); return 0; }
     if (!said || said->t == J_NULL || (said->t == J_STR && (int)strspn(said->s, " \t\r\n") == said->len)) {
         snprintf(err, errlen, "\"instructions\" is the question as text");
         return 0;
@@ -375,7 +409,9 @@ static int read_question(const Tokenizer *tk, Question *q, char *err, int errlen
         snprintf(err, errlen, "\"multiple\" belongs to a choice: {\"type\": \"choice\", \"multiple\": true, \"criteria\": {...}}");
         return 0;
     }
-    if (json_get(q->q, "max")) {
+    const Json *mx = json_get(q->q, "max");
+    if (mx && !(q->kind == Q_BOXES && mx->t == J_NUM && mx->num == floor(mx->num) && mx->num >= 1 && mx->num <= INSTANCES &&
+                !strpbrk(mx->s, ".eE"))) {
         snprintf(err, errlen, "\"max\" belongs to boxes, a whole number from 1 to 16: {\"type\": \"boxes\", \"instructions\": \"Every cup.\", \"max\": 4}");
         return 0;
     }
@@ -387,6 +423,44 @@ static int read_question(const Tokenizer *tk, Question *q, char *err, int errlen
     }
     q->n_slot = 1;   /* one slot at the last token, the default */
     q->off[0] = 0;
+    if (q->kind == Q_BOX || q->kind == Q_BOXES) {
+        q->blocks = q->kind == Q_BOX ? 1 : mx ? (int)mx->num : INSTANCES;
+        q->ids = (int *)calloc(8, sizeof(int));
+        q->nid = (int *)calloc(2, sizeof(int));
+        q->bp = (double *)calloc((size_t)q->blocks, sizeof(double));
+        q->be = (double *)calloc((size_t)q->blocks * 4 * EDGE_VALUES, sizeof(double));
+        if (!yes_no(tk, q->ids, q->nid)) { snprintf(err, errlen, "the tokenizer has no single-token yes / no"); return 0; }
+        if (!edge_ids(tk)) { snprintf(err, errlen, "the tokenizer does not write the numbers 0 to 999 in one token"); return 0; }
+        static const char *const legend = "Each edge is a number from 0 to 999, in thousandths of the picture: top and bottom from "
+                                          "its top edge, left and right from its left edge.";
+        Buf b = { 0 };
+        add_value(&b, said);
+        if (q->kind == Q_BOX)
+            buf_printf(&b, "\n\nPresence is yes or no. %s Reply with yes or no at present, then one number at top, bottom, left and right.", legend);
+        else
+            buf_printf(&b, "\n\nEvery one of them, %d at most, in reading order (left edge, then top). Present k is yes when there are at "
+                           "least k. %s Reply with yes or no at each present, then its top, bottom, left and right.", INSTANCES, legend);
+        Buf s = { 0 };
+        add_plain(&s, b.s, b.n);
+        buf_free(&b);
+        buf_add(&s, LEAD, -1);
+        static const char *const edges[5] = { "present", "top", "bottom", "left", "right" };
+        char (*nm)[24] = (char (*)[24])malloc(24 * 5 * (size_t)q->blocks);
+        const char **names = (const char **)malloc(sizeof(char *) * 5 * (size_t)q->blocks);
+        for (int k = 0; k < q->blocks; k++)
+            for (int e = 0; e < 5; e++) {
+                if (q->kind == Q_BOX) snprintf(nm[5 * k + e], 24, "%s", edges[e]);
+                else snprintf(nm[5 * k + e], 24, "%s %d", edges[e], k + 1);
+                names[5 * k + e] = nm[5 * k + e];
+            }
+        /* the last block ends on the newline a next block would follow (prompt 1: when max reads fewer than 16) */
+        const int ok = marked(tk, q, &s, names, 5 * q->blocks, q->kind == Q_BOXES && q->blocks < INSTANCES ? "\n" : NULL, err, errlen);
+        free(nm);
+        free(names);
+        if (!ok) { buf_free(&s); return 0; }
+        q->suffix = s.s;
+        return 1;
+    }
 
     Buf b = { 0 };   /* the question's text */
     add_value(&b, said);
@@ -406,7 +480,7 @@ static int read_question(const Tokenizer *tk, Question *q, char *err, int errlen
         buf_free(&b);
         buf_add(&s, LEAD, -1);
         static const char *const names[2] = { "start", "end" };
-        if (!marked(tk, q, &s, names, 2, err, errlen)) { buf_free(&s); return 0; }
+        if (!marked(tk, q, &s, names, 2, NULL, err, errlen)) { buf_free(&s); return 0; }
         q->suffix = s.s;
         return 1;
     }
@@ -439,7 +513,7 @@ static int read_question(const Tokenizer *tk, Question *q, char *err, int errlen
         add_plain(&s, b.s, b.n);
         buf_free(&b);
         buf_add(&s, LEAD, -1);
-        const int ok = marked(tk, q, &s, names, cr->n, err, errlen);
+        const int ok = marked(tk, q, &s, names, cr->n, NULL, err, errlen);
         for (int k = 0; k < cr->n; k++) buf_free(&nb[k]);
         free(names);
         if (!ok) { buf_free(&s); return 0; }
@@ -572,6 +646,8 @@ static int read_question(const Tokenizer *tk, Question *q, char *err, int errlen
 }
 
 static void free_question(Question *q) {
+    free(q->bp);
+    free(q->be);
     free(q->ids);
     free(q->nid);
     free(q->code);
@@ -841,8 +917,163 @@ static void write_estimate(Buf *o, const Question *q) {
     buf_add(o, "}", 1);
 }
 
+/* box.py: an edge's values (THOUSANDTHS, Grid(0, 0.999, 1000)) */
+static double edge_value(int i) { return i < EDGE_VALUES - 1 ? i * (0.999 / (EDGE_VALUES - 1)) : 0.999; }
+
+static double edge_median(const double *p) {   /* Grid.read's median */
+    long double total = 0, mass = 0;
+    for (int i = 0; i < EDGE_VALUES; i++) total += p[i];
+    for (int i = 0; i < EDGE_VALUES; i++) {
+        mass += p[i] / total;
+        if (mass >= 0.5) return edge_value(i);
+    }
+    return edge_value(EDGE_VALUES - 1);
+}
+
+typedef struct { double top, bottom, left, right; } Rect;
+
+/* two edges of one axis, the second below or right of the first: crossed ones become one bin about their middle */
+static void ordered(double a, double b, double *lo, double *hi) {
+    if (a < b) { *lo = a; *hi = b; return; }
+    const double half = (0.999 / (EDGE_VALUES - 1)) / 2, mid = fmin(1 - half, fmax(half, (a + b) / 2));
+    *lo = mid - half;
+    *hi = mid + half;
+}
+
+static Rect rectangle(const double e[4]) {
+    Rect r;
+    ordered(e[0], e[1], &r.top, &r.bottom);
+    ordered(e[2], e[3], &r.left, &r.right);
+    return r;
+}
+
+static double iou(Rect a, Rect b) {
+    const double ov = fmax(0.0, fmin(a.bottom, b.bottom) - fmax(a.top, b.top)) * fmax(0.0, fmin(a.right, b.right) - fmax(a.left, b.left));
+    return ov / ((a.bottom - a.top) * (a.right - a.left) + (b.bottom - b.top) * (b.right - b.left) - ov);
+}
+
+static double radical_inverse(int i, int base) {
+    double v = 0, scale = 1;
+    while (i) {
+        const int digit = i % base;
+        i /= base;
+        scale /= base;
+        v += digit * scale;
+    }
+    return v;
+}
+
+/* box.confidence: the share of 512 boxes drawn from the edges' distributions (a Halton sequence
+ * through each one's CDF) that overlap box with IoU >= 0.5 */
+static double confidence(const double *edges, Rect box) {
+    static double cdf[4][EDGE_VALUES];
+    for (int e = 0; e < 4; e++) {
+        const double *p = edges + (size_t)e * EDGE_VALUES;
+        long double total = 0;
+        for (int i = 0; i < EDGE_VALUES; i++) total += p[i];
+        double acc = 0;
+        for (int i = 0; i < EDGE_VALUES; i++) cdf[e][i] = acc += (double)(p[i] / total);
+    }
+    static const int bases[4] = { 2, 3, 5, 7 };
+    int hits = 0;
+    for (int d = 1; d <= 512; d++) {
+        double v[4];
+        for (int e = 0; e < 4; e++) {
+            const double u = radical_inverse(d, bases[e]);
+            int lo = 0, hi = EDGE_VALUES;   /* bisect_left */
+            while (lo < hi) {
+                const int mid = (lo + hi) / 2;
+                if (cdf[e][mid] < u) lo = mid + 1;
+                else hi = mid;
+            }
+            v[e] = edge_value(lo < EDGE_VALUES - 1 ? lo : EDGE_VALUES - 1);
+        }
+        hits += iou(rectangle(v), box) >= 0.5;
+    }
+    return hits / 512.0;
+}
+
+static Rect medians(const double *edges) {
+    double v[4];
+    for (int e = 0; e < 4; e++) v[e] = edge_median(edges + (size_t)e * EDGE_VALUES);
+    return rectangle(v);
+}
+
+static void put_rect(Buf *o, Rect r) {
+    buf_add(o, "{\"top\": ", -1);
+    put_num(o, r.top);
+    buf_add(o, ", \"bottom\": ", -1);
+    put_num(o, r.bottom);
+    buf_add(o, ", \"left\": ", -1);
+    put_num(o, r.left);
+    buf_add(o, ", \"right\": ", -1);
+    put_num(o, r.right);
+    buf_add(o, "}", 1);
+}
+
+typedef struct { Rect box; double found, conf; } Found;
+
+static void write_boxes(Buf *o, const Question *q) {
+    if (q->kind == Q_BOX) {
+        const double found = through("found:box", q->bp[0]);
+        buf_add(o, "{\"type\": \"box\", \"box\": ", -1);
+        if (found < 0.5) {
+            buf_add(o, "null, \"found\": ", -1);
+            put_num(o, found);
+            buf_add(o, ", \"confidence\": 0.0}", -1);
+            return;
+        }
+        const Rect r = medians(q->be);
+        put_rect(o, r);
+        buf_add(o, ", \"found\": ", -1);
+        put_num(o, found);
+        buf_add(o, ", \"confidence\": ", -1);
+        put_num(o, through("box", confidence(q->be, r)));
+        buf_add(o, "}", 1);
+        return;
+    }
+    /* presence k is P(count >= k), calibrated and kept decreasing; the boxes are the blocks at >= 0.5 */
+    double *presence = (double *)malloc(sizeof(double) * (size_t)q->blocks), below = 1.0;
+    Found *f = (Found *)malloc(sizeof(Found) * (size_t)q->blocks);
+    int n = 0;
+    for (int k = 0; k < q->blocks; k++) presence[k] = below = fmin(below, through("found:boxes", q->bp[k]));
+    for (int k = 0; k < q->blocks && presence[k] >= 0.5; k++, n++) {
+        const double *e = q->be + (size_t)k * 4 * EDGE_VALUES;
+        f[n].box = medians(e);
+        f[n].found = presence[k];
+        f[n].conf = through("boxes", confidence(e, f[n].box));
+    }
+    /* in reading order, left edge then top (a stable insertion sort, as Python's) */
+    for (int i = 1; i < n; i++)
+        for (int j = i; j > 0 && (f[j].box.left < f[j - 1].box.left ||
+                                  (f[j].box.left == f[j - 1].box.left && f[j].box.top < f[j - 1].box.top)); j--) {
+            const Found t = f[j];
+            f[j] = f[j - 1];
+            f[j - 1] = t;
+        }
+    buf_add(o, "{\"type\": \"boxes\", \"boxes\": [", -1);
+    for (int i = 0; i < n; i++) {
+        buf_add(o, i ? ", {\"box\": " : "{\"box\": ", -1);
+        put_rect(o, f[i].box);
+        buf_add(o, ", \"found\": ", -1);
+        put_num(o, f[i].found);
+        buf_add(o, ", \"confidence\": ", -1);
+        put_num(o, f[i].conf);
+        buf_add(o, "}", 1);
+    }
+    buf_printf(o, "], \"count\": %d, \"at_least\": %s, \"presence\": [", n, n && n == q->blocks ? "true" : "false");
+    for (int k = 0; k < q->blocks; k++) {
+        if (k) buf_add(o, ", ", 2);
+        put_num(o, presence[k]);
+    }
+    buf_add(o, "]}", 2);
+    free(presence);
+    free(f);
+}
+
 static void write_answer(Buf *o, const Question *q, const Positions *ps, const char *context, int cn) {
     if (q->kind == Q_READ) { write_read(o, q, ps, context, cn); return; }
+    if (q->kind == Q_BOX || q->kind == Q_BOXES) { write_boxes(o, q); return; }
     if (q->kind == Q_EST) { write_estimate(o, q); return; }
     const Json *cr = json_get(q->q, "criteria");
     if (q->kind == Q_MULTI) {
@@ -904,8 +1135,46 @@ static void write_answer(Buf *o, const Question *q, const Positions *ps, const c
 
 /* ------------------------------------------------------------------ the request */
 
-int decide_json(Context *c, const Model *m, const Tokenizer *tk, const Json *req, int set_size, Buf *out, int *bad,
-                char *err, int errlen) {
+/* base64 (standard or URL alphabet, padding and white space ignored); the caller frees */
+static unsigned char *b64_decode(const char *s, int len, size_t *out_len) {
+    unsigned char *o = (unsigned char *)malloc((size_t)len / 4 * 3 + 3);
+    size_t n = 0;
+    unsigned acc = 0;
+    int bits = 0;
+    for (int i = 0; i < len; i++) {
+        const unsigned char ch = (unsigned char)s[i];
+        const int v = ch >= 'A' && ch <= 'Z' ? ch - 'A' : ch >= 'a' && ch <= 'z' ? ch - 'a' + 26 : ch >= '0' && ch <= '9' ? ch - '0' + 52
+                    : ch == '+' || ch == '-' ? 62 : ch == '/' || ch == '_' ? 63 : -1;
+        if (v < 0) continue;
+        acc = (acc << 6) | (unsigned)v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            o[n++] = (unsigned char)(acc >> bits);
+        }
+    }
+    *out_len = n;
+    return o;
+}
+
+/* one picture of the request: a data URL, or (allow_paths) a file */
+static int read_picture(const Json *j, int allow_paths, Image *im, char *err, int errlen) {
+    if (!j || j->t != J_STR) { snprintf(err, errlen, "a picture is a data URL: \"data:image/jpeg;base64,...\""); return 0; }
+    if (!strncmp(j->s, "data:", 5)) {
+        const char *comma = strchr(j->s, ',');
+        if (!comma || !strstr(j->s, ";base64")) { snprintf(err, errlen, "a picture's data URL is base64: \"data:image/png;base64,...\""); return 0; }
+        size_t n;
+        unsigned char *d = b64_decode(comma + 1, j->len - (int)(comma + 1 - j->s), &n);
+        const int ok = image_decode(d, n, im, err, errlen);
+        free(d);
+        return ok;
+    }
+    if (!allow_paths) { snprintf(err, errlen, "a picture is a data URL: \"data:image/jpeg;base64,...\""); return 0; }
+    return image_read(j->s, im, err, errlen);
+}
+
+int decide_json(Context *c, const Model *m, const Tokenizer *tk, Vision *vis, const Json *req, int set_size, int allow_paths,
+                Buf *out, int *bad, char *err, int errlen) {
     *bad = 1;
     if (!m->decision) { snprintf(err, errlen, "this model is not a decision model (d1)"); *bad = 0; return 0; }
     const Json *qs = req ? json_get(req, "questions") : NULL, *state = req ? json_get(req, "state") : NULL;
@@ -926,9 +1195,51 @@ int decide_json(Context *c, const Model *m, const Tokenizer *tk, const Json *req
         if (!(ok = read_question(tk, &q[i], e, sizeof(e)))) snprintf(err, errlen, "question \"%s\": %s", j->key, e);
     }
 
+    /* the pictures, which head the state: <|vision_start|>, an <|image|> a 32 x 32 block, <|vision_end|>;
+     * their embeddings stand for the <|image|> tokens (token ids -1, -2... of ctx_set_embeds) */
+    const Json *imgs = req ? json_get(req, "images") : NULL;
+    float *emb = NULL;
+    int n_emb = 0, n_img = 0;
+    Buf markup = { 0 };
+    if (ok && imgs && imgs->t != J_NULL) {
+        if (imgs->t != J_ARR) {
+            snprintf(err, errlen, "\"images\" is a list of pictures as data URLs: [\"data:image/jpeg;base64,...\"]");
+            ok = 0;
+        } else if (imgs->n && !vis) {
+            snprintf(err, errlen, "this model reads pictures with its vision projector: an mmproj-*.gguf next to the model, or --mmproj");
+            ok = 0;
+        }
+        for (const Json *j = ok ? imgs->child : NULL; j && ok; j = j->next, n_img++) {
+            Image im;
+            char e[200];
+            int nt = 0;
+            float *x = NULL;
+            if (!(ok = read_picture(j, allow_paths, &im, e, sizeof(e)))) { snprintf(err, errlen, "picture %d: %s", n_img + 1, e); break; }
+            x = vision_embed(vis, &im, DECIDE_MAX_PIXELS, &nt, e, sizeof(e));
+            image_free(&im);
+            if (!(ok = x != NULL)) { snprintf(err, errlen, "picture %d: %s", n_img + 1, e); break; }
+            emb = (float *)realloc(emb, sizeof(float) * (size_t)(n_emb + nt) * D);
+            memcpy(emb + (size_t)n_emb * D, x, sizeof(float) * (size_t)nt * D);
+            n_emb += nt;
+            free(x);
+            buf_add(&markup, "<|vision_start|>", -1);
+            for (int k = 0; k < nt; k++) buf_add(&markup, "<|image|>", -1);
+            buf_add(&markup, "<|vision_end|>", -1);
+        }
+    }
+    for (i = 0; ok && i < nq; i++)
+        if ((q[i].kind == Q_BOX || q[i].kind == Q_BOXES) && n_img != 1) {
+            snprintf(err, errlen, "question \"%s\": a box or boxes question reads exactly one picture in \"images\"; this request has %d",
+                     q[i].name, n_img);
+            ok = 0;
+        }
+    const int img_id = tok_find(tk, "<|image|>");
+
     /* the prefix: everything before the first question; the state as rendered (a read's context) */
     Buf pre = { 0 }, text = { 0 };
     buf_add(&pre, BOS_USER, -1);
+    if (markup.n) buf_add(&pre, markup.s, markup.n);
+    const int state_at = pre.n;
     const int has_state = state && state->t != J_NULL;
     int *map = NULL, esc_n = 0;
     if (has_state) {
@@ -984,7 +1295,7 @@ int decide_json(Context *c, const Model *m, const Tokenizer *tk, const Json *req
 
         /* the state's positions, once: every sequence holds the same state tokens */
         if (group_reads && !have_ps) {
-            if (has_state && !state_positions(tk, ids, n_first, first.s, first.n, (int)strlen(BOS_USER), map, esc_n, &ps)) {
+            if (has_state && !state_positions(tk, ids, n_first, first.s, first.n, state_at, map, esc_n, &ps)) {
                 snprintf(err, errlen, "the state's tokens do not spell its text");
                 ok = 0;
             }
@@ -1022,6 +1333,9 @@ int decide_json(Context *c, const Model *m, const Tokenizer *tk, const Json *req
                 fprintf(stderr, "\n%s\n", q[g0 + k].suffix);
             }
         }
+        for (int t = 0, k = 0; n_emb && t < n_state; t++)   /* the pictures' tokens: their embeddings */
+            if (ids[t] == img_id && k < n_emb) ids[t] = -1 - k++;
+        ctx_set_embeds(c, n_emb ? emb : NULL, n_emb);
         if (ok && !ctx_decide(c, ids, n, grp, rows, nr, lg, hrows, nh, hid, group_reads ? ps.width : 0, keys)) {
             snprintf(err, errlen, "the state and its questions take %d tokens, more than the batch holds (see --ctx)", n);
             *bad = 0;
@@ -1032,7 +1346,17 @@ int decide_json(Context *c, const Model *m, const Tokenizer *tk, const Json *req
             if (qq->kind == Q_READ) {
                 pointer(hid + (size_t)h * D, hid + (size_t)(h + 1) * D, keys, D, &ps, qq->cap, &qq->found, &qq->first, &qq->last);
                 h += 2;
-            } else if (qq->kind == Q_MULTI)
+            } else if (qq->kind == Q_BOX || qq->kind == Q_BOXES)
+                for (int s = 0; s < qq->n_slot; s++, r++) {   /* each block: present, then top, bottom, left, right */
+                    const float *row = lg + (size_t)r * m->n_vocab;
+                    const int k = s / 5, e = s % 5;
+                    if (!e) {
+                        double yn[2];
+                        readout(qq->ids, qq->nid, 2, row, 1.f, yn);
+                        qq->bp[k] = yn[0];
+                    } else readout(edge.ids, edge.nid, EDGE_VALUES, row, 1.f, qq->be + ((size_t)k * 4 + e - 1) * EDGE_VALUES);
+                }
+            else if (qq->kind == Q_MULTI)
                 for (int s = 0; s < qq->n_slot; s++, r++) {
                     double yn[2];
                     readout(qq->ids, qq->nid, 2, lg + (size_t)r * m->n_vocab, 1.f, yn);
@@ -1068,6 +1392,9 @@ int decide_json(Context *c, const Model *m, const Tokenizer *tk, const Json *req
         }
         buf_printf(out, "}, \"usage\": {\"input_tokens\": %d, \"output_tokens\": 0}}", total);
     }
+    ctx_set_embeds(c, NULL, 0);
+    free(emb);
+    buf_free(&markup);
     positions_free(&ps);
     free(map);
     buf_free(&text);

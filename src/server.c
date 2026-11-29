@@ -2914,7 +2914,7 @@ static void handle_systemone(Conn *c, const Json *body) {
     pcache_clear(S.pc);   /* the pass leaves the context holding its own sequence */
     const double t0 = time_sec();
     Buf out = { 0 };
-    const int ok = decide_json(S.ctx, S.m, S.tk, body, set_size, &out, &bad, err, sizeof(err));
+    const int ok = decide_json(S.ctx, S.m, S.tk, S.cfg.vision, body, set_size, 0, &out, &bad, err, sizeof(err));
     const double dt = time_sec() - t0;
     S.busy = 0;
     lock_release(S.lock);
