@@ -1222,7 +1222,8 @@ static int real_main(int argc, char **argv) {
     if (m.decision && find_mmproj(a.model, a.mmproj, mp, sizeof(mp))) {
         vis = vision_load(mp, pool, m.dim, err, sizeof(err));
         if (!vis) { fprintf(stderr, "error: %s\n", err); return 1; }
-        fprintf(stderr, "pictures: on (%s)\n", mp);
+        const int on_gpu = vk ? vision_set_vk(vis, vk) : 0;
+        fprintf(stderr, "pictures: on (%s)%s\n", mp, on_gpu ? ", the encoder's matrices on the GPU" : "");
     }
     if (a.tts) {
         if (e.tok_audio < 0 || !find_mmproj(a.model, a.mmproj, mp, sizeof(mp))) {

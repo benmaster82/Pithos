@@ -22,6 +22,11 @@ for e in q4_K q6_K q8_0; do
     "$DXC" $OPT -D MV_EXPERTS -E mv_$e -Vn g_vk_mvx_$e -Fh "$TMP/mvx_$e.h" src/kernels_dx.hlsl >/dev/null || { echo "[vk] shader compilation failed"; exit 1; }
     cat "$TMP/mvx_$e.h" >> "$TMP/out.h"
 done
+# F16 weights times float activations (the vision encoder), Vulkan only
+"$DXC" $OPT -E mm_f16 -Vn g_vk_mm_f16 -Fh "$TMP/mm_f16.h" src/kernels_dx.hlsl >/dev/null || { echo "[vk] shader compilation failed"; exit 1; }
+cat "$TMP/mm_f16.h" >> "$TMP/out.h"
+"$DXC" $OPT -E attn_f32 -Vn g_vk_attn_f32 -Fh "$TMP/attn_f32.h" src/kernels_dx.hlsl >/dev/null || { echo "[vk] shader compilation failed"; exit 1; }
+cat "$TMP/attn_f32.h" >> "$TMP/out.h"
 # NVFP4 (Inkling's experts in VRAM) on its own, so that the kernels above do not change
 "$DXC" $OPT -D MV_EXPERTS -D MV_NVFP4 -E mv_nvfp4 -Vn g_vk_mvx_nvfp4 -Fh "$TMP/mvx_nvfp4.h" src/kernels_dx.hlsl >/dev/null || { echo "[vk] shader compilation failed"; exit 1; }
 cat "$TMP/mvx_nvfp4.h" >> "$TMP/out.h"

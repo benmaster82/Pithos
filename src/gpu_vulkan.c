@@ -26,6 +26,15 @@ Vulkan *vk_create(const Model *m, int device, char *info, int infolen) {
 }
 void vk_destroy(Vulkan *v) { (void)v; }
 int vk_has(const Vulkan *v, const uint8_t *w) { (void)v; (void)w; return 0; }
+int vk_add_f16(Vulkan *v, const Mat *const *mats, int n) { (void)v; (void)mats; (void)n; return 0; }
+int vk_matmul_f16(Vulkan *v, const uint8_t *w, const float *x, int n, float *out) {
+    (void)v; (void)w; (void)x; (void)n; (void)out;
+    return 0;
+}
+int vk_attention_f32(Vulkan *v, const float *q, const float *k, const float *vv, int n, int nq, int nkv, float *out) {
+    (void)v; (void)q; (void)k; (void)vv; (void)n; (void)nq; (void)nkv; (void)out;
+    return 0;
+}
 int vk_matmul(Vulkan *v, const VulkanJob *jobs, int n) { (void)v; (void)jobs; (void)n; return 0; }
 int vk_dense_init(Vulkan *v, const Model *m, int n_ctx, int n_batch, char *info, int infolen) {
     (void)v; (void)m; (void)n_ctx; (void)n_batch;
@@ -477,6 +486,10 @@ struct Vulkan {
     VkPipeline pso_nvx;             /* the same for NVFP4 (Inkling's experts) */
     VkPipeline pso_iqx;             /* and for its IQ1_S / IQ2 / IQ3_XXS experts */
     VkPipeline pso_q2x;             /* and its Q2_0 ones */
+    VkPipeline pso_f16;             /* F16 matrices times float rows (vk_matmul_f16) */
+    VkPipeline pso_attn_f32;        /* the vision encoder's attention (vk_attention_f32) */
+    VMat *fmats;                    /* those matrices (vk_add_f16), apart from mats: the dense pass points into mats */
+    int nfmats;
     int mv_rows;                    /* rows per group of the pso_mv kernels: 8, or 16 with the Intel build */
     int broken;
     /* PITHOS_VK_PROF=1: GPU time per tag of the decode passes, printed by vk_destroy */
@@ -765,7 +778,7 @@ static int create_pipelines(Vulkan *v) {
     VkDescriptorPoolCreateInfo cpi = {ST_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, SET_CACHE / 2, 2, cps};
     if (v->vk.CreateDescriptorPool(v->dev, &cpi, NULL, &v->cpool) != VK_SUCCESS) return 0;
 
-    static const struct { const unsigned char *code; size_t size; const char *entry; } k[3 * N_KERNELS + N_TOKEN_KERNELS + 3] = {
+    static const struct { const unsigned char *code; size_t size; const char *entry; } k[3 * N_KERNELS + N_TOKEN_KERNELS + 5] = {
         {g_vk_mm_q4_K, sizeof(g_vk_mm_q4_K), "mm_q4_K"}, {g_vk_mm_q6_K, sizeof(g_vk_mm_q6_K), "mm_q6_K"},
         {g_vk_mm_q8_0, sizeof(g_vk_mm_q8_0), "mm_q8_0"},
         {g_vk_mv_q4_K, sizeof(g_vk_mv_q4_K), "mv_q4_K"}, {g_vk_mv_q6_K, sizeof(g_vk_mv_q6_K), "mv_q6_K"},
@@ -787,7 +800,8 @@ static int create_pipelines(Vulkan *v) {
         {g_vk_mvx_q4_K, sizeof(g_vk_mvx_q4_K), "mv_q4_K"}, {g_vk_mvx_q6_K, sizeof(g_vk_mvx_q6_K), "mv_q6_K"},
         {g_vk_mvx_q8_0, sizeof(g_vk_mvx_q8_0), "mv_q8_0"},
         {g_vk_mvx_nvfp4, sizeof(g_vk_mvx_nvfp4), "mv_nvfp4"}, {g_vk_mvx_iq, sizeof(g_vk_mvx_iq), "mv_iq"},
-        {g_vk_mvx_q2_0, sizeof(g_vk_mvx_q2_0), "mv_q2_0"},
+        {g_vk_mvx_q2_0, sizeof(g_vk_mvx_q2_0), "mv_q2_0"}, {g_vk_mm_f16, sizeof(g_vk_mm_f16), "mm_f16"},
+        {g_vk_attn_f32, sizeof(g_vk_attn_f32), "attn_f32"},
     };
     /* Intel: the matmul kernels built for its GPUs (kernels_dx.hlsl); PITHOS_VK_INTEL=0: the common ones */
     static const struct { const unsigned char *code; size_t size; } intel_k[2 * N_KERNELS] = {
@@ -799,7 +813,7 @@ static int create_pipelines(Vulkan *v) {
     const char *env = getenv("PITHOS_VK_INTEL");
     const int intel = v->props.vendorID == 0x8086 && !(env && env[0] == '0');
     v->mv_rows = intel ? 16 : 8;
-    for (int i = 0; i < 3 * N_KERNELS + N_TOKEN_KERNELS + 3; i++) {
+    for (int i = 0; i < 3 * N_KERNELS + N_TOKEN_KERNELS + 5; i++) {
         const int own = intel && i < 2 * N_KERNELS;
         const unsigned char *code = own ? intel_k[i].code : k[i].code;
         const size_t size = own ? intel_k[i].size : k[i].size;
@@ -818,7 +832,9 @@ static int create_pipelines(Vulkan *v) {
                         : i < 2 * N_KERNELS + N_TOKEN_KERNELS ? &v->pso_tok[i - 2 * N_KERNELS]
                         : i < 3 * N_KERNELS + N_TOKEN_KERNELS ? &v->pso_mvx[i - 2 * N_KERNELS - N_TOKEN_KERNELS]
                         : i == 3 * N_KERNELS + N_TOKEN_KERNELS ? &v->pso_nvx
-                        : i == 3 * N_KERNELS + N_TOKEN_KERNELS + 1 ? &v->pso_iqx : &v->pso_q2x;
+                        : i == 3 * N_KERNELS + N_TOKEN_KERNELS + 1 ? &v->pso_iqx
+                        : i == 3 * N_KERNELS + N_TOKEN_KERNELS + 2 ? &v->pso_q2x
+                        : i == 3 * N_KERNELS + N_TOKEN_KERNELS + 3 ? &v->pso_f16 : &v->pso_attn_f32;
         r = v->vk.CreateComputePipelines(v->dev, 0, 1, &ci, NULL, dst);
         v->vk.DestroyShaderModule(v->dev, mod, NULL);
         if (r != VK_SUCCESS) return 0;
@@ -1207,6 +1223,9 @@ void vk_destroy(Vulkan *v) {
         if (v->pso_nvx) v->vk.DestroyPipeline(v->dev, v->pso_nvx, NULL);
         if (v->pso_iqx) v->vk.DestroyPipeline(v->dev, v->pso_iqx, NULL);
         if (v->pso_q2x) v->vk.DestroyPipeline(v->dev, v->pso_q2x, NULL);
+        if (v->pso_f16) v->vk.DestroyPipeline(v->dev, v->pso_f16, NULL);
+        if (v->pso_attn_f32) v->vk.DestroyPipeline(v->dev, v->pso_attn_f32, NULL);
+        for (int i = 0; i < v->nfmats; i++) vbuf_free(v, &v->fmats[i].part[0]);
         if (v->cpool) v->vk.DestroyDescriptorPool(v->dev, v->cpool, NULL);
         if (v->layout) v->vk.DestroyPipelineLayout(v->dev, v->layout, NULL);
         if (v->dsl) v->vk.DestroyDescriptorSetLayout(v->dev, v->dsl, NULL);
@@ -1230,6 +1249,7 @@ void vk_destroy(Vulkan *v) {
     }
     if (v->inst) v->vk.DestroyInstance(v->inst, NULL);
     free(v->mats);
+    free(v->fmats);
     free(v);
 }
 
@@ -1253,6 +1273,95 @@ static int mm_dispatch(Vulkan *v, const VMat *x, Bind o, Bind in, int n, int oro
         ok = mm_rows(v, x, w, rows, op, in, n, orow, (uint32_t)(x->K / QK_K) * Q8_BYTES, cached);
     }
     return ok;
+}
+
+/* ------------------------------------------------------------------ F16 matrices, float rows */
+
+int vk_add_f16(Vulkan *v, const Mat *const *mats, int n) {
+    if (!v || v->broken || !v->pso_f16) return 0;
+    v->fmats = (VMat *)realloc(v->fmats, sizeof(VMat) * (size_t)(v->nfmats + n));
+    int added = 0;
+    for (int i = 0; i < n; i++) {
+        const Mat *w = mats[i];
+        if (!w->data || w->type != GGML_F16 || w->cols % QK_K) continue;
+        VMat *x = &v->fmats[v->nfmats];
+        memset(x, 0, sizeof(*x));
+        x->host = w->data;
+        x->rows = w->rows;
+        x->K = w->cols;
+        x->row_bytes = x->gpu_row = w->row_bytes;
+        const size_t bytes = x->row_bytes * (size_t)x->rows;
+        if (bytes > v->props.limits.maxStorageBufferRange || !vbuf_create(v, &x->part[0], bytes, HOST_NONE)) continue;
+        for (size_t at = 0; at < bytes;) {   /* through the staging buffer */
+            const size_t chunk = bytes - at < STAGE_BYTES ? bytes - at : STAGE_BYTES;
+            if (!vbuf_reserve(v, &v->up, chunk, HOST_UPLOAD)) { vbuf_free(v, &x->part[0]); return added; }
+            memcpy(v->up.map, w->data + at, chunk);
+            copy(v, &x->part[0], at, &v->up, 0, chunk);
+            if (!submit(v)) { v->broken = 1; return added; }
+            at += chunk;
+        }
+        x->nparts = 1;
+        x->part_rows = x->rows;
+        v->nfmats++;
+        added++;
+    }
+    return added;
+}
+
+int vk_matmul_f16(Vulkan *v, const uint8_t *w, const float *x, int n, float *out) {
+    if (!v || v->broken || n < 1) return 0;
+    const VMat *m = NULL;
+    for (int i = 0; i < v->nfmats && !m; i++) if (v->fmats[i].host == w) m = &v->fmats[i];
+    if (!m) return 0;
+    const size_t xbytes = (size_t)n * m->K * 4, obytes = (size_t)n * m->rows * 4;
+    if (!vbuf_reserve(v, &v->up, xbytes, HOST_UPLOAD) || !vbuf_reserve(v, &v->x, xbytes, HOST_NONE) ||
+        !vbuf_reserve(v, &v->o, obytes, HOST_NONE) || !vbuf_reserve(v, &v->rb, obytes, HOST_READBACK))
+        return 0;
+    memcpy(v->up.map, x, xbytes);
+    copy(v, &v->x, 0, &v->up, 0, xbytes);
+    barrier(v, PS_TRANSFER, AC_TRANSFER_WRITE, PS_COMPUTE, AC_SHADER_READ | AC_SHADER_WRITE);
+    const uint32_t c[6] = {(uint32_t)m->rows, (uint32_t)(m->K / QK_K), (uint32_t)n, (uint32_t)m->gpu_row, (uint32_t)m->K * 4,
+                           (uint32_t)m->rows};
+    const Bind o = {&v->o, 0}, in = {&v->x, 0}, wb = {(VBuf *)&m->part[0], 0}, none = {NULL, 0};
+    v->tag = "mm_f16";
+    int ok = dispatch(v, v->pso_f16, c, 6, o, in, none, wb, none, (uint32_t)(m->rows + 63) / 64, (uint32_t)(n + 63) / 64, 0);
+    barrier(v, PS_COMPUTE, AC_SHADER_WRITE, PS_TRANSFER, AC_TRANSFER_READ);
+    copy(v, &v->rb, 0, &v->o, 0, obytes);
+    barrier(v, PS_TRANSFER, AC_TRANSFER_WRITE, PS_HOST, AC_HOST_READ);
+    if (!submit(v) || !ok) {
+        v->broken = 1;
+        fprintf(stderr, "Vulkan: the GPU stopped responding, continuing on the CPU\n");
+        return 0;
+    }
+    memcpy(out, v->rb.map, obytes);
+    return 1;
+}
+
+int vk_attention_f32(Vulkan *v, const float *q, const float *k, const float *vv, int n, int nq, int nkv, float *out) {
+    if (!v || v->broken || !v->pso_attn_f32 || n < 1 || nq % nkv) return 0;
+    const size_t qb = (size_t)n * nq * 64 * 4, kb = (size_t)n * nkv * 64 * 4, xbytes = qb + 2 * kb;
+    if (!vbuf_reserve(v, &v->up, xbytes, HOST_UPLOAD) || !vbuf_reserve(v, &v->x, xbytes, HOST_NONE) ||
+        !vbuf_reserve(v, &v->o, qb, HOST_NONE) || !vbuf_reserve(v, &v->rb, qb, HOST_READBACK))
+        return 0;
+    memcpy(v->up.map, q, qb);
+    memcpy(v->up.map + qb, k, kb);
+    memcpy(v->up.map + qb + kb, vv, kb);
+    copy(v, &v->x, 0, &v->up, 0, xbytes);
+    barrier(v, PS_TRANSFER, AC_TRANSFER_WRITE, PS_COMPUTE, AC_SHADER_READ | AC_SHADER_WRITE);
+    const uint32_t c[6] = {(uint32_t)n, (uint32_t)nq, (uint32_t)nkv, 0, 0, 0};
+    const Bind o = {&v->o, 0}, in = {&v->x, 0}, none = {NULL, 0};
+    v->tag = "attn_f32";
+    int ok = dispatch(v, v->pso_attn_f32, c, 6, o, in, none, none, none, (uint32_t)nq, (uint32_t)(n + 15) / 16, 0);
+    barrier(v, PS_COMPUTE, AC_SHADER_WRITE, PS_TRANSFER, AC_TRANSFER_READ);
+    copy(v, &v->rb, 0, &v->o, 0, qb);
+    barrier(v, PS_TRANSFER, AC_TRANSFER_WRITE, PS_HOST, AC_HOST_READ);
+    if (!submit(v) || !ok) {
+        v->broken = 1;
+        fprintf(stderr, "Vulkan: the GPU stopped responding, continuing on the CPU\n");
+        return 0;
+    }
+    memcpy(out, v->rb.map, qb);
+    return 1;
 }
 
 int vk_has(const Vulkan *v, const uint8_t *w) {

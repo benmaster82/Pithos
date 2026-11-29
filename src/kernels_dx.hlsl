@@ -325,6 +325,99 @@ void mm_q8_0(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
 }
 #endif
 
+#ifdef PITHOS_VK
+// F16 weight rows (wrow bytes apart) times float activation rows (xrow bytes apart), for the
+// vision encoder, whose activations lose precision rounded to int8: nb is K / 256. The same tiles
+// as mm_q4_K, each step a 32-wide slice of K.
+[numthreads(256, 1, 1)]
+void mm_f16(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
+    const uint r0 = gid.x * 64, t0 = gid.y * 64;
+    const uint slot = li >> 2, part = li & 3;
+    const uint tr = li & 15, tt = li >> 4;
+    const uint wbase = min(r0 + slot, rows - 1) * wrow, xbase = min(t0 + slot, nt - 1) * xrow;
+    float4 a0 = 0, a1 = 0, a2 = 0, a3 = 0;
+    for (uint k0 = 0; k0 < nb * 256; k0 += 32) {
+        const uint k = k0 + part * 8;
+        const uint4 wq = W.Load4(wbase + k * 2);
+        const uint4 x0 = X.Load4(xbase + k * 4), x1 = X.Load4(xbase + k * 4 + 16);
+        [unroll] for (uint i = 0; i < 8; i++) {
+            Ws[(part * 8 + i) * 16 + (slot >> 2)][slot & 3] = f16tof32(wq[i >> 1] >> ((i & 1) * 16));
+            Xs[(part * 8 + i) * 16 + (slot >> 2)][slot & 3] = asfloat(i < 4 ? x0[i] : x1[i - 4]);
+        }
+        GroupMemoryBarrierWithGroupSync();
+        accumulate(tr, tt, a0, a1, a2, a3);
+        GroupMemoryBarrierWithGroupSync();
+    }
+    store(r0, t0, tr, tt, a0, a1, a2, a3);
+}
+
+// Bidirectional attention of the vision encoder over float rows, head size 64: X holds q [n][nq * 64],
+// then k and v [n][nkv * 64] each; O gets [n][nq * 64]. A group: one q head, 16 tokens, the keys
+// in blocks of 32 through shared memory, a running softmax per token. The constants: rows = n,
+// nb = nq, nt = nkv (the other fields unused). Groups: q heads, tiles of 16 tokens.
+groupshared float aq[16][64];
+groupshared float ak[32][65];       // padded: the score loop reads a column across rows
+groupshared float av[32][64];
+groupshared float ap[16][32];
+groupshared float am[16], asum[16], acor[16];
+
+[numthreads(256, 1, 1)]
+void attn_f32(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
+    const uint n = rows, nq = nb, nkv = nt, h = gid.x, t0 = gid.y * 16, kh = h / (nq / nkv);
+    const uint qs = nq * 64, ks = nkv * 64, ko = n * qs, vo = ko + n * ks;
+    for (uint i = li; i < 16 * 64; i += 256) {
+        const uint r = i / 64, d = i % 64, t = min(t0 + r, n - 1);
+        aq[r][d] = asfloat(X.Load(4 * (t * qs + h * 64 + d)));
+    }
+    if (li < 16) { am[li] = -1e30; asum[li] = 0; }
+    GroupMemoryBarrierWithGroupSync();
+    const uint row = li / 16, d0 = (li % 16) * 4;
+    float4 acc = 0;
+    for (uint base = 0; base < n; base += 32) {
+        for (uint i2 = li; i2 < 32 * 64; i2 += 256) {
+            const uint jr = i2 / 64, d = i2 % 64, j = min(base + jr, n - 1);
+            ak[jr][d] = asfloat(X.Load(4 * (ko + j * ks + kh * 64 + d)));
+            av[jr][d] = asfloat(X.Load(4 * (vo + j * ks + kh * 64 + d)));
+        }
+        GroupMemoryBarrierWithGroupSync();
+        for (uint i3 = li; i3 < 16 * 32; i3 += 256) {
+            const uint r = i3 / 32, jj = i3 % 32;
+            float s = 0;
+            for (uint q = 0; q < 64; q++) s += aq[r][q] * ak[jj][q];
+            ap[r][jj] = base + jj < n ? s * 0.125 : -1e30;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if (li < 16) {
+            float m = am[li];
+            for (uint j2 = 0; j2 < 32; j2++) m = max(m, ap[li][j2]);
+            const float c = exp(am[li] - m);
+            float s2 = asum[li] * c;
+            for (uint j3 = 0; j3 < 32; j3++) {
+                const float e = ap[li][j3] > -1e29 ? exp(ap[li][j3] - m) : 0;
+                ap[li][j3] = e;
+                s2 += e;
+            }
+            am[li] = m;
+            asum[li] = s2;
+            acor[li] = c;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        acc *= acor[row];
+        for (uint j4 = 0; j4 < 32; j4++) acc += ap[row][j4] * float4(av[j4][d0], av[j4][d0 + 1], av[j4][d0 + 2], av[j4][d0 + 3]);
+        GroupMemoryBarrierWithGroupSync();
+    }
+    const uint t2 = t0 + row;
+    if (t2 < n) {
+        const float inv = 1 / asum[row];
+        const uint o = 4 * (t2 * qs + h * 64 + d0);
+        O.Store(o, asuint(acc.x * inv));
+        O.Store(o + 4, asuint(acc.y * inv));
+        O.Store(o + 8, asuint(acc.z * inv));
+        O.Store(o + 12, asuint(acc.w * inv));
+    }
+}
+#endif
+
 // ---------------------------------------------------------------- matrix x few vectors
 
 #ifndef MV_LANES

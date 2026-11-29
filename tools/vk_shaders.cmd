@@ -26,6 +26,13 @@ for %%e in (q4_K q6_K q8_0) do (
     type %TEMP%\pithos_vk_mvx_%%e.h >> %OUT%
     del %TEMP%\pithos_vk_mvx_%%e.h
 )
+rem F16 weights times float activations (the vision encoder), Vulkan only
+"%DXC%" %OPT% -E mm_f16 -Vn g_vk_mm_f16 -Fh %TEMP%\pithos_vk_mm_f16.h src\kernels_dx.hlsl >nul || goto fail
+type %TEMP%\pithos_vk_mm_f16.h >> %OUT%
+del %TEMP%\pithos_vk_mm_f16.h
+"%DXC%" %OPT% -E attn_f32 -Vn g_vk_attn_f32 -Fh %TEMP%\pithos_vk_attn_f32.h src\kernels_dx.hlsl >nul || goto fail
+type %TEMP%\pithos_vk_attn_f32.h >> %OUT%
+del %TEMP%\pithos_vk_attn_f32.h
 rem NVFP4 (Inkling's experts in VRAM) on its own, so that the kernels above do not change
 "%DXC%" %OPT% -D MV_EXPERTS -D MV_NVFP4 -E mv_nvfp4 -Vn g_vk_mvx_nvfp4 -Fh %TEMP%\pithos_vk_mvx_nvfp4.h src\kernels_dx.hlsl >nul || goto fail
 type %TEMP%\pithos_vk_mvx_nvfp4.h >> %OUT%

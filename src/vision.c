@@ -12,6 +12,7 @@
  * 1e6). The projector: LayerNorm, each block's four patches side by side (4096), Linear -> GELU ->
  * Linear to the language model's size. */
 #include "vision.h"
+#include "gpu_vk.h"
 #include "model.h"
 #include "quant.h"
 #include <math.h>
@@ -37,6 +38,8 @@ struct Vision {
     const float *emb_norm, *pn_w, *pn_b, *mm0_b, *mm2_b;
     VLayer L[MAX_VLAYER];
     Mat mm0, mm2;               /* F32 (see vision_load) */
+    Mat mm0h, mm2h;             /* the same as the file holds them, for the GPU */
+    Vulkan *vk;                 /* the GPU its F16 matrices are on (vision_set_vk), or NULL */
     float *owned[3];
 };
 
@@ -124,10 +127,28 @@ Vision *vision_load(const char *mmproj, ThreadPool *pool, int lm_dim, char *err,
     }
     /* The projector's input (a LayerNorm output) has outliers: rounded to int8 like other
      * activations it would lose precision (audio.c). Its two matrices in F32 multiply float inputs. */
+    v->mm0h = v->mm0;
+    v->mm2h = v->mm2;
     ok = ok && as_f32(v, &v->mm0, 0) && as_f32(v, &v->mm2, 1);
     if (ok && !(v->c = ctx_create(&v->m, pool, 1, 512))) { snprintf(err, errlen, "not enough memory for the vision encoder"); ok = 0; }
     if (!ok) { vision_free(v); return NULL; }
     return v;
+}
+
+int vision_set_vk(Vision *v, Vulkan *vk) {
+    if (!vk || v->L[0].gate.type != GGML_F16) return 0;
+    const Mat *ms[MAX_VLAYER * 9 + 2];
+    int n = 0;
+    for (int l = 0; l < v->n_layer; l++) {
+        VLayer *L = &v->L[l];
+        const Mat *each[9] = { &L->in_proj, &L->out_proj, &L->q, &L->k, &L->v, &L->o, &L->gate, &L->up, &L->down };
+        for (int i = 0; i < 9; i++) if (each[i]->data) ms[n++] = each[i];
+    }
+    ms[n++] = &v->mm0h;
+    ms[n++] = &v->mm2h;
+    const int on = vk_add_f16(vk, ms, n);
+    v->vk = on ? vk : NULL;
+    return on;
 }
 
 void vision_free(Vision *v) {
@@ -167,11 +188,16 @@ int vision_size(int w, int h, int max_pixels, int *rw, int *rh) {
 /* ------------------------------------------------------------------ the encoder */
 
 /* out = x times w, 32 rows of x at a time: they stay in cache while every row of w passes */
+static double t_mm, t_att;   /* PITHOS_VISION_PROF: seconds in the matmuls and the attention */
+
 static void mm(Vision *v, const Mat *w, const float *x, int n, float *out) {
+    const double t0 = time_sec();
+    if (v->vk && w->type == GGML_F16 && vk_matmul_f16(v->vk, w->data, x, n, out)) { t_mm += time_sec() - t0; return; }
     for (int i = 0; i < n; i += 32) {
         const int k = n - i < 32 ? n - i : 32;
         ctx_matmul(v->c, w, x + (size_t)i * w->cols, k, out + (size_t)i * w->rows);
     }
+    t_mm += time_sec() - t0;
 }
 
 static void rms(float *o, const float *x, const float *w, int n, float eps) {
@@ -298,6 +324,8 @@ static void dump(const char *what, const float *x, size_t n) {
 }
 
 float *vision_embed(Vision *v, const Image *im, int max_pixels, int *n_tokens, char *err, int errlen) {
+    const double t_start = time_sec();
+    t_mm = t_att = 0;
     int rw, rh;
     if (!vision_size(im->w, im->h, max_pixels, &rw, &rh)) { snprintf(err, errlen, "a picture longer than 200 times its width"); return NULL; }
     /* the processor: capped (PIL), resized to the grid (torchvision) */
@@ -366,8 +394,11 @@ float *vision_embed(Vision *v, const Image *im, int max_pixels, int *n_tokens, c
             mm(v, &L->q, h, N, q);
             mm(v, &L->k, h, N, k);
             mm(v, &L->v, h, N, vv);
+            const double ta = time_sec();
             pool_run(v->pool, qk_task, &w, N);
-            pool_run(v->pool, attn_task, &w, v->nh * ((N + 31) / 32));
+            if (!(v->vk && v->hd == 64 && vk_attention_f32(v->vk, q, k, vv, N, v->nh, v->nkv, att)))
+                pool_run(v->pool, attn_task, &w, v->nh * ((N + 31) / 32));
+            t_att += time_sec() - ta;
             mm(v, &L->o, att, N, y);
         } else {
             mm(v, &L->in_proj, h, N, t);
@@ -402,20 +433,23 @@ float *vision_embed(Vision *v, const Image *im, int max_pixels, int *n_tokens, c
     }
     const int T = N / 4, H1 = v->mm0.rows;
     float *p1 = (float *)malloc(sizeof(float) * (size_t)T * H1), *out = (float *)malloc(sizeof(float) * (size_t)T * v->lm_dim);
-    mm(v, &v->mm0, h, T, p1);
+    if (!(v->vk && vk_matmul_f16(v->vk, v->mm0h.data, h, T, p1))) mm(v, &v->mm0, h, T, p1);
     for (int i = 0; i < T; i++)
         for (int j = 0; j < H1; j++) {
             float *e = p1 + (size_t)i * H1 + j;
             const float z = *e + v->mm0_b[j];
             *e = 0.5f * z * (1.0f + erff(z * 0.70710678118654752f));
         }
-    mm(v, &v->mm2, p1, T, out);
+    if (!(v->vk && vk_matmul_f16(v->vk, v->mm2h.data, p1, T, out))) mm(v, &v->mm2, p1, T, out);
     for (int i = 0; i < T; i++)
         for (int j = 0; j < v->lm_dim; j++) out[(size_t)i * v->lm_dim + j] += v->mm2_b[j];
     dump("features", out, (size_t)T * v->lm_dim);
     free(p1);
     free(x); free(h); free(t); free(y); free(q); free(k); free(vv); free(att); free(cs);
     free(py); free(px); free(at);
+    if (getenv("PITHOS_VISION_PROF"))
+        fprintf(stderr, "vision: %d patches in %.3f s (matmuls %.3f%s, attention %.3f)%c", N, time_sec() - t_start, t_mm,
+                v->vk ? " on the GPU" : "", t_att, 10);
     *n_tokens = T;
     return out;
 }

@@ -13,6 +13,11 @@ typedef struct Vision Vision;
 Vision *vision_load(const char *mmproj, ThreadPool *pool, int lm_dim, char *err, int errlen);
 void vision_free(Vision *v);
 
+/* Its F16 matrices on a Vulkan GPU (the model's), multiplied there with float rows; how many went
+ * up (0: the CPU does them all, as with a quantized projector). */
+struct Vulkan;
+int vision_set_vk(Vision *v, struct Vulkan *vk);
+
 /* The size a picture of w x h is read at: shrunk to at most max_pixels (0: no cap) as d1 caps it,
  * then to multiples of 32 within the processor's pixel range (smart_resize). 0 when its aspect
  * ratio is beyond 200. */

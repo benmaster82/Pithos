@@ -35,6 +35,16 @@ int vk_has(const Vulkan *v, const uint8_t *w);
 /* Run the jobs (all matrices must satisfy vk_has) and wait for the results.
  * Returns 0 if the GPU failed: nothing was written and the caller computes them on the CPU. */
 int vk_matmul(Vulkan *v, const VulkanJob *jobs, int n);
+/* F16 matrices multiplied with float rows (the vision encoder, whose activations lose precision
+ * rounded to int8): vk_add_f16 puts those of mats that fit on the GPU (returns how many); then
+ * vk_matmul_f16 computes out[n][rows] = x[n][cols] times the matrix whose Mat.data is w, 0 if it
+ * is not there or the GPU failed. */
+int vk_add_f16(Vulkan *v, const Mat *const *mats, int n);
+int vk_matmul_f16(Vulkan *v, const uint8_t *w, const float *x, int n, float *out);
+/* the vision encoder's bidirectional attention, head size 64: out[n][nq * 64] from q [n][nq * 64]
+ * and k, v [n][nkv * 64] (each q head reading key-value head h / (nq / nkv)), scale 1/8; 0 if the
+ * GPU failed */
+int vk_attention_f32(Vulkan *v, const float *q, const float *k, const float *vv, int n, int nq, int nkv, float *out);
 
 /* ---- whole forward pass (models without experts), as dx_dense_* in gpu_dx.h: every step of
  * a token or of a prompt chunk on the GPU, which keeps its own KV cache ([n_attn][n_ctx][kvd]
