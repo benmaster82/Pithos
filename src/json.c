@@ -289,3 +289,19 @@ void json_write(Buf *b, const Json *j) {
         break;
     }
 }
+
+static void write_indent(Buf *b, const Json *j, int indent, int level) {
+    if ((j->t != J_ARR && j->t != J_OBJ) || !j->child) { json_write(b, j); return; }
+    buf_add(b, j->t == J_ARR ? "[" : "{", 1);
+    for (const Json *c = j->child; c; c = c->next) {
+        buf_add(b, c != j->child ? ",\n" : "\n", -1);
+        for (int i = 0; i < indent * (level + 1); i++) buf_add(b, " ", 1);
+        if (j->t == J_OBJ) { buf_json_str(b, c->key, -1); buf_add(b, ": ", 2); }
+        write_indent(b, c, indent, level + 1);
+    }
+    buf_add(b, "\n", 1);
+    for (int i = 0; i < indent * level; i++) buf_add(b, " ", 1);
+    buf_add(b, j->t == J_ARR ? "]" : "}", 1);
+}
+
+void json_write_indent(Buf *b, const Json *j, int indent) { write_indent(b, j, indent, 0); }

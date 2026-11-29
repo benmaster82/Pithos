@@ -36,5 +36,7 @@ void buf_json_str(Buf *b, const char *s, int n);
 /* Serialize j like Python's json.dumps (separators ", " and ": ", key order kept,
  * non-ASCII kept): the format chat templates see through `tojson`. */
 void json_write(Buf *b, const Json *j);
+/* The same as json.dumps(indent=indent): one member a line, "," at the line ends. */
+void json_write_indent(Buf *b, const Json *j, int indent);
 
 #endif

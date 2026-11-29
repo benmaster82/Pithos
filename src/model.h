@@ -79,6 +79,8 @@ typedef struct {
     int bidir;                      /* attention over the whole chunk, not causal (the LFM3-Audio depth decoder) */
     int n_rot;                      /* RoPE on the first n_rot dims of each head (head_dim: all) */
     int q_gate;                     /* attn_q gives per head [q | gate]: output * sigmoid(gate) (Qwen3.5) */
+    int decision;                   /* lfm3.decision.type lfm3-d1: a d1 decision model (decide.c) */
+    float dtemp[3];                 /* its calibration temperatures: noul, choice, score */
     int ssm_conv_k, ssm_kh, ssm_vh, ssm_d;  /* DeltaNet: conv taps, K and V heads, head size */
     int ff_shexp;                   /* shared expert size, 0: none */
     /* Inkling 2 (inkling2_loop): the layers [loop_start, loop_end) run n_pass times; every run of a
@@ -169,6 +171,11 @@ void ctx_set_embeds(Context *c, const float *rows, int n);
 /* The layers over input rows x[n][dim] instead of tokens (CPU); hidden[n][dim] receives the output
  * after the final norm. Returns 0 if the context is full. */
 int ctx_forward_embd(Context *c, const float *x, int n, float *hidden);
+/* A d1 decision pass (CPU) from an empty context over n tokens in one chunk (n <= n_batch):
+ * grp[t] is -1 on the state, else the token's question (its tokens contiguous). On full-attention
+ * layers a state token sees every token, a question token the state and its own question; the
+ * other layers stay causal. logits[nr][n_vocab] receives the rows' logits. 0 if n does not fit. */
+int ctx_decide(Context *c, const int *tokens, int n, const int *grp, const int *rows, int nr, float *logits);
 /* The last token's hidden state after the final norm ([dim]), as the logits of the last
  * ctx_forward were computed from it; NULL if that pass ran on OpenCL's decode path, which keeps
  * it on the device. */

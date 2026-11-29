@@ -43,6 +43,7 @@ typedef int sock_t;
 #include <string.h>
 #include <time.h>
 #include "json.h"
+#include "decide.h"
 #include "platform.h"
 #include "server.h"
 #include "audio.h"
@@ -2841,6 +2842,8 @@ static void transcribe(Conn *c, const unsigned char *wav, size_t wav_len, const 
     free(t.v);
 }
 
+static void handle_systemone(Conn *c, const Json *body);
+
 static void route(Conn *c, Req *r) {
     if (!strcmp(r->method, "OPTIONS")) { send_head(c, 204, NULL, 0); return; }
     int get = !strcmp(r->method, "GET"), post = !strcmp(r->method, "POST");
@@ -2867,9 +2870,15 @@ static void route(Conn *c, Req *r) {
     int trans = is_path(r->path, "/v1/audio/transcriptions", "/audio/transcriptions");
     int speech = is_path(r->path, "/v1/audio/speech", "/audio/speech");
     int transl = is_path(r->path, "/v1/audio/translations", "/audio/translations");
-    if (!chat && !compl && !tokn && !tmpl && !tcall && !trans && !speech && !transl) { send_error(c, 404, "not_found_error", "unknown endpoint"); return; }
+    int s1 = is_path(r->path, "/v1/systemone", "/systemone");
+    if (!chat && !compl && !tokn && !tmpl && !tcall && !trans && !speech && !transl && !s1) { send_error(c, 404, "not_found_error", "unknown endpoint"); return; }
     if (!post) { send_error(c, 405, "invalid_request_error", "use POST"); return; }
     if (trans || transl) { handle_transcription(c, r, transl); return; }
+    if (s1 ? !S.m->decision : S.m->decision && (chat || compl || speech)) {
+        send_error(c, 400, "invalid_request_error", s1 ? "/v1/systemone needs a decision model (d1)"
+                                                       : "this is a decision model (d1): send its questions to /v1/systemone");
+        return;
+    }
     char err[160];
     Json *body = json_parse(r->body, r->body_len, err, sizeof(err));
     if (!body || body->t != J_OBJ) {
@@ -2879,13 +2888,44 @@ static void route(Conn *c, Req *r) {
         json_free(body);
         return;
     }
-    if (chat) handle_chat(c, body);
+    if (s1) handle_systemone(c, body);
+    else if (chat) handle_chat(c, body);
     else if (compl) handle_completion(c, body);
     else if (tmpl) handle_apply_template(c, body);
     else if (tcall) handle_tools_call(c, body);
     else if (speech) handle_speech(c, body);
     else handle_tokenize(c, body);
     json_free(body);
+}
+
+/* POST /v1/systemone: a d1 decision model's answers (decide.c), in llama-server's request and response
+ * format; "set_size" (default 16) the questions read together after their state */
+static void handle_systemone(Conn *c, const Json *body) {
+    const int set_size = (int)json_num(json_get(body, "set_size"), DECIDE_SET_SIZE);
+    if (set_size < 1) { send_error(c, 400, "invalid_request_error", "\"set_size\" is a whole number from 1"); return; }
+    Buf b = { 0 };
+    buf_add(&b, "{\"model\": ", -1);
+    buf_json_str(&b, S.cfg.alias, -1);
+    buf_add(&b, ", ", 2);
+    char err[400];
+    int bad;
+    lock_acquire(S.lock);
+    S.busy = 1;
+    pcache_clear(S.pc);   /* the pass leaves the context holding its own sequence */
+    const double t0 = time_sec();
+    Buf out = { 0 };
+    const int ok = decide_json(S.ctx, S.m, S.tk, body, set_size, &out, &bad, err, sizeof(err));
+    const double dt = time_sec() - t0;
+    S.busy = 0;
+    lock_release(S.lock);
+    if (ok) {
+        buf_add(&b, out.s + 1, out.n - 1);   /* {"answers"... after "model" */
+        send_json(c, 200, &b);
+        fprintf(stderr, "systemone: %d question(s) in %.0f ms\n", json_get(body, "questions")->n, dt * 1000);
+    } else
+        send_error(c, bad ? 400 : 500, bad ? "invalid_request_error" : "server_error", err);
+    buf_free(&out);
+    buf_free(&b);
 }
 
 static void conn_main(void *arg) {

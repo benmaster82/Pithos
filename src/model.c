@@ -443,6 +443,17 @@ int model_load(Model *m, const char *path, char *err, int errlen) {
     const GGUFKV *kvh = gguf_find(g, KEY("attention.head_count_kv"));
     const GGUFKV *swa = gguf_find(g, KEY("attention.sliding_window_pattern"));
     const int key_len = (int)gguf_get_int(g, KEY("attention.key_length"), 0);
+    uint64_t dl = 0;
+    const char *dt = gguf_get_str(g, KEY("decision.type"), &dl);
+    if (dt) {
+        if (dl != 7 || memcmp(dt, "lfm3-d1", 7)) { snprintf(err, errlen, "unsupported decision model '%.*s'", (int)dl, dt); goto fail; }
+        m->decision = 1;
+        static const char *const kind[3] = { "noul", "choice", "score" };
+        for (int i = 0; i < 3; i++) {
+            snprintf(key, sizeof(key), "%s.decision.temperature.%s", m->arch, kind[i]);
+            m->dtemp[i] = (float)gguf_get_float(g, key, 1.0);
+        }
+    }
 #undef KEY
     m->add_bos = (int)gguf_get_int(g, "tokenizer.ggml.add_bos_token", 1);
     if (m->n_layer <= 0 || m->dim <= 0 || m->n_head <= 0 || !kvh) { snprintf(err, errlen, "bad hyperparameters"); goto fail; }
@@ -673,6 +684,8 @@ struct Context {
     float *gate;                /* [n_batch][n_head] attention output gates (LFM3) */
     const float *ext;           /* [n_ext][dim] input rows of the token ids -1, -2... (ctx_set_embeds) */
     int hidden_ok;              /* c->h holds the last token's final-norm state (ctx_hidden) */
+    /* ctx_decide: per position, the keys a full-attention layer reads, [0, see_a) and [see_lo, see_hi) */
+    const int *see_a, *see_lo, *see_hi;
     int need_hidden;            /* ctx_need_hidden */
     int n_ext;
     /* scratch (sized for n_batch tokens) */
@@ -1214,24 +1227,37 @@ static void attn_task(void *ctx, int task, int tid) {
     const int npos = m->bidir ? a->pos0 + a->n : a->pos0 + t + 1;
     /* sliding-window layers see the last swa_window positions, the current one included */
     const int j0 = a->L->is_swa && npos > m->swa_window ? npos - m->swa_window : 0;
+    /* the keys read, as two ranges: [j0, npos), or ctx_decide's set mask on full-attention layers */
+    int r[2][2] = { { j0, npos }, { 0, 0 } };
+    if (c->see_a && !a->L->is_swa) {
+        const int p = a->pos0 + t;
+        r[0][0] = 0;
+        r[0][1] = c->see_a[p];
+        r[1][0] = c->see_lo[p];
+        r[1][1] = c->see_hi[p];
+    }
     const size_t lbase = (size_t)a->L->attn_idx * c->n_ctx * kvd;
     const f16_t *kc = c->kc + lbase + kvh * hd;
     const f16_t *vc = c->vc + lbase + kvh * hd;
     float *s = c->scores + (size_t)tid * c->n_ctx;
     const float scale = 1.f / sqrtf((float)hd);
     float mx = -1e30f;
-    for (int j = j0; j < npos; j++) {
-        const float v = KS.dot_f16_f32(kc + (size_t)j * kvd, q, hd) * scale;
-        s[j - j0] = v;
-        if (v > mx) mx = v;
-    }
-    const float sum = KS.exp_sum(s, npos - j0, mx);
+    int ns = 0;
+    for (int k = 0; k < 2; k++)
+        for (int j = r[k][0]; j < r[k][1]; j++) {
+            const float v = KS.dot_f16_f32(kc + (size_t)j * kvd, q, hd) * scale;
+            s[ns++] = v;
+            if (v > mx) mx = v;
+        }
+    const float sum = KS.exp_sum(s, ns, mx);
     float inv = 1.f / sum;
     if (a->L->attn_gate.data) inv *= c->gate[(size_t)t * nh + h]; /* LFM3 output gate */
     float *o = c->tmp + (size_t)t * qd + h * hd;
     float acc[512];
     memset(acc, 0, sizeof(float) * hd);
-    for (int j = j0; j < npos; j++) KS.axpy_f16(s[j - j0] * inv, vc + (size_t)j * kvd, acc, hd);
+    ns = 0;
+    for (int k = 0; k < 2; k++)
+        for (int j = r[k][0]; j < r[k][1]; j++) KS.axpy_f16(s[ns++] * inv, vc + (size_t)j * kvd, acc, hd);
     if (m->q_gate) {   /* Qwen3.5: elementwise sigmoid gate */
         const float *g = c->gate + (size_t)t * qd + h * hd;
         for (int i = 0; i < hd; i++) acc[i] *= g[i];
@@ -2584,6 +2610,50 @@ void ctx_matmul(Context *c, const Mat *w, const float *x, int n, float *out) {
     job_add_q(c, w, NULL, q, w->cols / QK_K, n, out, w->rows);
     job_run(c, CAT_DENSE);
     aligned_free(q);
+}
+
+int ctx_decide(Context *c, const int *tokens, int n, const int *grp, const int *rows, int nr, float *logits) {
+    const Model *m = c->m;
+    const int D = m->dim;
+    if (n < 1 || n > c->n_batch || n > c->n_ctx || m->ik) return 0;
+    ctx_reset(c);
+    int *see = (int *)malloc(sizeof(int) * 3 * (size_t)n);
+    int n_state = 0;
+    while (n_state < n && grp[n_state] < 0) n_state++;
+    for (int t = 0; t < n;) {   /* runs of one question */
+        int e = t + 1;
+        while (e < n && grp[e] == grp[t]) e++;
+        for (int i = t; i < e; i++) {
+            see[i] = grp[t] < 0 ? n : n_state;
+            see[n + i] = grp[t] < 0 ? 0 : t;
+            see[2 * n + i] = grp[t] < 0 ? 0 : e;
+        }
+        t = e;
+    }
+    c->see_a = see;
+    c->see_lo = see + n;
+    c->see_hi = see + 2 * n;
+    c->hidden_ok = 0;
+    sync_to_cpu(c, 0);
+    for (int t = 0; t < n; t++) token_row(c, tokens[t], c->x + (size_t)t * D);
+    run_layers(c, n);
+    c->see_a = c->see_lo = c->see_hi = NULL;
+    free(see);
+    c->pos = n;
+    c->tok_counter += (uint32_t)n;
+    c->kv_cpu_n = c->pos;
+    c->kv_gpu_n = 0;
+    c->conv_gpu_ok = 0;
+    for (int i = 0; i < nr; i++) rmsnorm(c->h + (size_t)i * D, c->x + (size_t)rows[i] * D, m->final_norm, D, m->eps);
+    job_clear(c);
+    if (m->output.type == GGML_F32 || m->output.type == GGML_F16) {
+        job_add_f(c, &m->output, c->h, D, nr, logits, m->n_vocab);
+    } else {
+        quantize_rows(c->h, nr, D, c->hq);
+        job_add_q(c, &m->output, NULL, c->hq, D / QK_K, nr, logits, m->n_vocab);
+    }
+    job_run(c, CAT_LOGITS);
+    return 1;
 }
 
 int ctx_forward_all(Context *c, const int *tokens, int n, float *out) {

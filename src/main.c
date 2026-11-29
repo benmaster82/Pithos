@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "agent.h"
+#include "decide.h"
 #include "audio.h"
 #include "speech.h"
 #include "gpu.h"
@@ -34,7 +35,8 @@
 #define VERSION "0.8.6"
 
 typedef struct {
-    const char *model, *prompt, *system, *kernels, *tokenize, *ppl;
+    const char *model, *prompt, *system, *kernels, *tokenize, *ppl, *decide;
+    int set_size;                   /* --set-size: questions read together after a state (d1) */
     const char *audio, *mmproj;     /* --audio WAV and its LFM3-Audio projector */
     const char *tts, *tts_voice, *tts_lang, *out;   /* --tts TEXT spoken into -o WAV */
     float tts_temp;
@@ -279,6 +281,8 @@ static void usage(void) {
         "      --tokenize TEXT     print token ids for TEXT and exit\n"
         "      --ids               print generated token ids (for testing)\n"
         "      --ppl FILE          perplexity of FILE in chunks of -c tokens (llama-perplexity method)\n"
+        "      --decide FILE       a decision model (d1): answer the request in FILE (JSON: state, questions)\n"
+        "      --set-size N        d1: questions read together after their state (default 16; 1: one a pass)\n"
         "      --stats             print timing breakdown after each answer\n"
         "\nserver (OpenAI-compatible API + web chat):\n"
         "      --server            start the HTTP server instead of the terminal chat\n"
@@ -485,6 +489,8 @@ static int parse_args(int argc, char **argv, Args *a) {
         else if (!strcmp(s, "--tokenize")) a->tokenize = NEXT();
         else if (!strcmp(s, "--ids")) a->ids = 1;
         else if (!strcmp(s, "--ppl")) a->ppl = NEXT();
+        else if (!strcmp(s, "--decide")) a->decide = NEXT();
+        else if (!strcmp(s, "--set-size")) a->set_size = atoi(NEXT());
         else if (!strcmp(s, "--stats")) a->stats = 1;
         else if (!strcmp(s, "-v") || !strcmp(s, "--verbose")) a->verbose = 1;
         else if (!strcmp(s, "--server")) a->server = 1;
@@ -539,7 +545,8 @@ static int parse_args(int argc, char **argv, Args *a) {
         if (a->max_steps <= 0) a->max_steps = 40;
     }
     if (a->audio && !a->prompt && !a->interactive) a->prompt = ""; /* the audio alone is the message */
-    if (!a->prompt && !a->bench && !a->tokenize && !a->ppl && !a->server && !a->tools_list && !a->tool_name && !a->tts)
+    if (!a->prompt && !a->bench && !a->tokenize && !a->ppl && !a->server && !a->tools_list && !a->tool_name && !a->tts &&
+        !a->decide)
         a->interactive = 1;
     return 1;
 }
@@ -1083,6 +1090,20 @@ static int real_main(int argc, char **argv) {
         return 0;
     }
 
+    if (a.decide && !m.decision) { fprintf(stderr, "error: --decide needs a decision model (d1)\n"); return 1; }
+    if (m.decision) {
+        if (!a.decide && !a.server) {
+            fprintf(stderr, "error: %s is a decision model: it answers --decide request.json or the server's /v1/systemone\n",
+                    a.model);
+            return 1;
+        }
+        /* a state and its questions are read in one chunk, on the CPU */
+        if (!a.ctx_set) a.n_ctx = a.server ? 8192 : 4096;
+        a.n_batch = a.n_ctx;
+        if (a.gpu_auto || a.gpu_use) fprintf(stderr, "GPU: off, decision models run on the CPU\n");
+        a.gpu_auto = a.gpu_use = 0;
+        a.gpu_device = a.vk_device = -1;
+    }
     if (a.n_ctx > m.n_ctx_train) a.n_ctx = m.n_ctx_train;
     if (si.avail_ram && m.gguf.mf.size > si.avail_ram)
         fprintf(stderr, "note: the model (%.1f GB) exceeds the free RAM (%.1f GB): weights will be read from disk on demand.\n",
@@ -1303,7 +1324,36 @@ static int real_main(int argc, char **argv) {
         return rc;
     }
 
-    if (a.ppl) {
+    if (a.decide) {
+        FILE *f = fopen(a.decide, "rb");
+        if (!f) { fprintf(stderr, "cannot read %s\n", a.decide); return 1; }
+        fseek(f, 0, SEEK_END);
+        long fl = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        char *txt = (char *)malloc((size_t)fl + 1);
+        fl = (long)fread(txt, 1, (size_t)fl, f);
+        txt[fl] = 0;
+        fclose(f);
+        Json *req = json_parse(txt, (int)fl, err, sizeof(err));
+        free(txt);
+        if (!req) { fprintf(stderr, "error: %s: %s\n", a.decide, err); return 1; }
+        Buf out = { 0 };
+        int bad;
+        const double td = time_sec();
+        memset(ctx_stats(ctx), 0, sizeof(Stats));
+        if (decide_json(ctx, &m, tk, req, a.set_size, &out, &bad, err, sizeof(err))) {
+            printf("%.*s\n", out.n, out.s);
+            if (a.stats) {
+                fprintf(stderr, "[decision: %.3f s]\n", time_sec() - td);
+                print_profile(ctx_stats(ctx), 1, "of the decision (totals)");
+            }
+        } else {
+            fprintf(stderr, "error: %s\n", err);
+            status = 1;
+        }
+        buf_free(&out);
+        json_free(req);
+    } else if (a.ppl) {
         FILE *f = fopen(a.ppl, "rb");
         if (!f) { fprintf(stderr, "cannot read %s\n", a.ppl); return 1; }
         fseek(f, 0, SEEK_END);
