@@ -1119,6 +1119,7 @@ quotes behave. On Linux, bash syntax applies and `sudo` cannot ask for a passwor
 | `read_process` | status (running / exit code), elapsed time and new output. Can wait for the end or for a text such as `listening on` |
 | `stop_process`, `list_processes` | stop a background process (and its children), list them |
 | `edit_file` | replaces an exact piece of text in a file (must be unique, CRLF files work too) |
+| `write_file` | writes PowerShell scripts (`.ps1`, `.psm1`, `.psd1`) with accented text as UTF-8 with BOM, so Windows PowerShell 5.1 prints `è` and not `Ã¨` |
 
 These come on top of the file and web tools. Commands run without a terminal and without input,
 so a program waiting for an answer sees end of input instead of hanging. Pagers and colors are

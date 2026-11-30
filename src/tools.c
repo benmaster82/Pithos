@@ -762,7 +762,8 @@ static int tool_read(Tools *T, const Json *args, Buf *out) {
     if (n && s[n - 1] != '\n') total++;
     Buf body = { 0 };
     int line = 1, shown = 0;
-    for (const char *p = s; p < s + n && shown < maxl; line++) {
+    const char *start = n >= 3 && !memcmp(s, "\xEF\xBB\xBF", 3) ? s + 3 : s; /* the BOM is not text to edit */
+    for (const char *p = start; p < s + n && shown < maxl; line++) {
         const char *e = memchr(p, '\n', (size_t)(s + n - p));
         int len = e ? (int)(e - p) : (int)(s + n - p);
         if (line >= first) {
@@ -856,6 +857,19 @@ static int tool_find(Tools *T, const Json *args, Buf *out, int grep) {
     return 1;
 }
 
+/* Windows PowerShell 5.1 reads a script without a BOM as ANSI, so "è" printed "Ã¨": PowerShell
+ * files with non-ASCII text get the UTF-8 BOM (PowerShell 7 reads both). */
+static int ps_file_needs_bom(const char *path, const char *s, int n) {
+    const char *dot = strrchr(path, '.');
+    char ext[8] = { 0 };
+    for (int i = 0; dot && dot[i] && i < 7; i++) ext[i] = (char)tolower((unsigned char)dot[i]);
+    if (strcmp(ext, ".ps1") && strcmp(ext, ".psm1") && strcmp(ext, ".psd1")) return 0;
+    if (n >= 3 && !memcmp(s, "\xEF\xBB\xBF", 3)) return 0;
+    for (int i = 0; i < n; i++)
+        if ((unsigned char)s[i] >= 0x80) return 1;
+    return 0;
+}
+
 static int tool_write(Tools *T, const Json *args, Buf *out) {
     char full[1100];
     const char *rel = json_str(json_get(args, "path"), NULL);
@@ -867,10 +881,12 @@ static int tool_write(Tools *T, const Json *args, Buf *out) {
         if (*p == '/') { *p = 0; dir_create(full); *p = '/'; }
     FILE *f = file_open(full, "wb");
     if (!f) { buf_printf(out, "error: cannot write %s", rel); return 0; }
+    int bom = ps_file_needs_bom(rel, content->s, content->len);
+    if (bom) fwrite("\xEF\xBB\xBF", 1, 3, f);
     size_t w = fwrite(content->s, 1, (size_t)content->len, f);
     fclose(f);
     if (w != (size_t)content->len) { buf_printf(out, "error: write failed for %s", rel); return 0; }
-    buf_printf(out, "wrote %d bytes to %s", content->len, rel);
+    buf_printf(out, "wrote %d bytes to %s%s", content->len, rel, bom ? " (UTF-8 with BOM, for Windows PowerShell)" : "");
     return 1;
 }
 
