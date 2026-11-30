@@ -125,7 +125,7 @@ static const struct { int id; const char *name, *desc, *params; int confirm; } B
       SHELL_PARAM "}, \"required\": [\"command\"]}", 1 },
     { B_START, "start_process",
       "Start a command in the background (servers, watchers, long jobs) and return its id at once. Follow it with "
-      "read_process, end it with stop_process.",
+      "read_process, end it with stop_process. The same shell syntax and rules as run_command.",
       "{\"type\": \"object\", \"properties\": {\"command\": {\"type\": \"string\"}, " CWD_PARAM ", "
       "\"wait\": {\"type\": \"integer\", \"description\": \"seconds to wait for the first output, default 3\"}, "
       SHELL_PARAM "}, \"required\": [\"command\"]}", 1 },
@@ -1633,6 +1633,39 @@ static void absolute_path(const char *p, char *out, int cap) {
     snprintf(out, (size_t)cap, "%s", p);
 }
 
+/* The command rules of this system, part of run_command's description: next to the tool they apply to
+ * (they are the same on every request, so the prompt prefix stays cacheable). */
+static void shell_rules(Buf *d) {
+    buf_add(d, "\n\nRules:\n", -1);
+#if defined(_WIN32)
+    buf_add(d,
+            "- This is Windows: do not use Linux commands or paths (no ls -la, grep, cat | head, rm -rf, touch, which, export, /dev/null, ~/).\n"
+            "- PowerShell syntax: separate commands with ';'. Windows PowerShell 5.1 has no '&&' and '||': run the next command "
+            "only on success with 'if ($?) { ... }' (a top-level '&&' is rewritten that way). The exit code of the last "
+            "program is $LASTEXITCODE. To run in another folder, pass cwd instead of 'cd'.\n"
+            "- PowerShell equivalents: Get-ChildItem (ls), Get-ChildItem -Recurse -Filter *.c (find), Select-String -Pattern x -Path *.c (grep), "
+            "Get-Content f -TotalCount 20 / -Tail 20 (head / tail), Remove-Item -Recurse -Force (rm -rf), "
+            "New-Item -ItemType Directory -Force (mkdir -p), Get-Command (which), $env:NAME = 'v' (export), $null (/dev/null), "
+            "Copy-Item / Move-Item (cp / mv).\n"
+            "- Quote paths with spaces; run a program given by a quoted path as: & \"C:\\path\\app.exe\" args.\n"
+            "- Windows PowerShell 5.1 loses double quotes inside arguments passed to programs (python -c \"...\" with "
+            "quotes inside breaks): for code longer than a line, write a script file with write_file and run it.\n"
+            "- With shell=\"cmd\": cmd.exe syntax ('&&' and '||' work, variables are %NAME%, dir, type, del, copy).\n",
+            -1);
+#else
+    buf_add(d,
+            "- POSIX shell syntax: '&&' runs the next command only on success; quote paths with spaces.\n"
+            "- sudo cannot ask for a password here: use 'sudo -n' and, if that fails, tell the user the command to run.\n",
+            -1);
+#endif
+    buf_add(d,
+            "- Commands run without a terminal and without input: never start editors, pagers or interactive prompts; "
+            "pass flags such as -y, --yes, --no-input or -Force.\n"
+            "- run_command waits for the end (default timeout 120 s, then the command is stopped). Programs that keep "
+            "running (servers, watchers, 'npm run dev') must be started with start_process and followed with read_process.\n",
+            -1);
+}
+
 static void build_env_info(Tools *T) {
     static const char *progs[] = { "git", "gh", "python", "python3", "py", "pip", "uv", "node", "npm", "npx", "deno", "bun",
                                    "gcc", "g++", "clang", "cl", "make", "mingw32-make", "cmake", "ninja", "cargo", "rustc",
@@ -1665,34 +1698,7 @@ static void build_env_info(Tools *T) {
     buf_add(&b, "File tool paths are relative to the working folder; commands run in it unless cwd is given.\n", -1);
     buf_add(&b, "Programs found on the PATH: ", -1);
     buf_add(&b, found.n ? found.s : "none of the common ones", -1);
-    buf_add(&b, " (others are probably not installed: check before relying on them)\n\nCommand rules for this system:\n", -1);
-#if defined(_WIN32)
-    buf_add(&b,
-            "- This is Windows: do not use Linux commands or paths (no ls -la, grep, cat | head, rm -rf, touch, which, export, /dev/null, ~/).\n"
-            "- PowerShell syntax: separate commands with ';'. Windows PowerShell 5.1 has no '&&' and '||': run the next command "
-            "only on success with 'if ($?) { ... }' (a top-level '&&' is rewritten that way). The exit code of the last "
-            "program is $LASTEXITCODE. To run in another folder, pass cwd instead of 'cd'.\n"
-            "- PowerShell equivalents: Get-ChildItem (ls), Get-ChildItem -Recurse -Filter *.c (find), Select-String -Pattern x -Path *.c (grep), "
-            "Get-Content f -TotalCount 20 / -Tail 20 (head / tail), Remove-Item -Recurse -Force (rm -rf), "
-            "New-Item -ItemType Directory -Force (mkdir -p), Get-Command (which), $env:NAME = 'v' (export), $null (/dev/null), "
-            "Copy-Item / Move-Item (cp / mv).\n"
-            "- Quote paths with spaces; run a program given by a quoted path as: & \"C:\\path\\app.exe\" args.\n"
-            "- Windows PowerShell 5.1 loses double quotes inside arguments passed to programs (python -c \"...\" with "
-            "quotes inside breaks): for code longer than a line, write a script file with write_file and run it.\n"
-            "- With shell=\"cmd\": cmd.exe syntax ('&&' and '||' work, variables are %NAME%, dir, type, del, copy).\n",
-            -1);
-#else
-    buf_add(&b,
-            "- POSIX shell syntax: '&&' runs the next command only on success; quote paths with spaces.\n"
-            "- sudo cannot ask for a password here: use 'sudo -n' and, if that fails, tell the user the command to run.\n",
-            -1);
-#endif
-    buf_add(&b,
-            "- Commands run without a terminal and without input: never start editors, pagers or interactive prompts; "
-            "pass flags such as -y, --yes, --no-input or -Force.\n"
-            "- run_command waits for the end (default timeout 120 s, then the command is stopped). Programs that keep "
-            "running (servers, watchers, 'npm run dev') must be started with start_process and followed with read_process.\n",
-            -1);
+    buf_add(&b, " (others are probably not installed: check before relying on them)\n", -1);
     T->env_info = b.s;
     buf_free(&found);
 }
@@ -2013,6 +2019,7 @@ Tools *tools_create(const ToolsConfig *cfg) {
             buf_add(&d, "Bash syntax (sh if bash is missing).", -1);
 #endif
             buf_add(&d, " Servers and watchers need start_process.", -1);
+            shell_rules(&d);
             t->desc = d.s;
         } else {
             t->desc = dupstr(BUILTINS[i].desc);

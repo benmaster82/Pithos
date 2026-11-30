@@ -590,6 +590,8 @@ static const char *mode_note(void) {
                   : "\n\n[Safe mode: the user sees and approves each tool call.]";
 }
 
+static int g_noted_mode = -1; /* the mode the conversation was last told about (-1: none yet) */
+
 /* Returns 0 when the model finished, 1 on interruption or error, 2 at the step limit. */
 static int run_task(const char *task) {
     Buf t = { 0 };
@@ -599,10 +601,14 @@ static int run_task(const char *task) {
         strftime(date, sizeof(date), "%A, %B %d, %Y", localtime(&now));
         tools_folder(C->tools, wd, sizeof(wd));
         buf_printf(&t, "[Date: %s | Working folder: %s]\n\n", date, wd);
+        g_noted_mode = -1;
     }
     Msg *u = msg_new("user");
     buf_add(&t, task, -1);
-    buf_add(&t, mode_note(), -1);
+    if (g_auto != g_noted_mode) { /* the mode note: in the first task, then only when /auto or /safe changed it */
+        buf_add(&t, mode_note(), -1);
+        g_noted_mode = g_auto;
+    }
     u->content = t.s;
     g_fail_sig[0] = 0;
     g_fail_count = 0;
@@ -707,7 +713,9 @@ static void build_system(void) {
             "- Before saying that the task is done, verify the result: run the program or the tests, read the file back.\n"
             "- Several independent tool calls can go in the same answer.\n"
             "- Be brief. At the end, summarize what you did and how you verified it.\n"
-            "- Write your answers in the same language as the user's latest request.",
+            "- Write your answers in the same language as the user's latest request.\n"
+            "Notes in square brackets inside the user's messages come from the agent program, not from the user: the "
+            "date and working folder at the start, and the mode (safe or autonomous) when it is set or changed.",
             -1);
     if (C->system && *C->system) {
         buf_add(&b, "\n\n", 2);
