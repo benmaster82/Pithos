@@ -581,8 +581,14 @@ static const char *mode_note(void) {
 
 /* Returns 0 when the model finished, 1 on interruption or error, 2 at the step limit. */
 static int run_task(const char *task) {
-    Msg *u = msg_new("user");
     Buf t = { 0 };
+    if (nm == 0) { /* the first task of a conversation carries the date */
+        char date[64];
+        time_t now = time(NULL);
+        strftime(date, sizeof(date), "%A, %B %d, %Y", localtime(&now));
+        buf_printf(&t, "[Date: %s]\n\n", date);
+    }
+    Msg *u = msg_new("user");
     buf_add(&t, task, -1);
     buf_add(&t, mode_note(), -1);
     u->content = t.s;
@@ -668,15 +674,15 @@ static int run_task(const char *task) {
     }
 }
 
+/* Nothing in the system prompt changes from day to day (the date goes with the first task of a
+ * conversation): with the tool schemas it is a prefix the server processes once and then reuses
+ * from its cache on disk, also in later sessions. */
 static void build_system(void) {
-    char date[64];
-    time_t now = time(NULL);
-    strftime(date, sizeof(date), "%A, %B %d, %Y", localtime(&now));
     Buf b = { 0 };
-    buf_printf(&b,
-               "You are the Pithos agent: you work in a terminal on the user's computer and act through tools. You run "
-               "commands, read and change files, follow background processes and search the web. Today is %s.\n\n",
-               date);
+    buf_add(&b,
+            "You are the Pithos agent: you work in a terminal on the user's computer and act through tools. You run "
+            "commands, read and change files, follow background processes and search the web.\n\n",
+            -1);
     buf_add(&b, tools_env_info(C->tools), -1);
     buf_add(&b,
             "\nHow to work:\n"
@@ -731,98 +737,27 @@ static void build_tools(void) {
 
 /* ------------------------------------------------------------------ start-up banner */
 
-/* The Pandora mark (web/brand) at 32 x 28 pixels: two pixel rows per text row with half blocks. */
+/* The Pandora mark (web/brand/pandora-mark.svg) at 20 x 18 pixels, in white: two pixel rows per text
+ * row with half blocks. */
 static const char *const LOGO[] = {
-    "...............#######..........", ".............############.......",
-    "...........###############......", "..........#################.....",
-    ".........###################....", "........#####################...",
-    "........######################..", ".......#######################..",
-    "......#########################.", "......#######################.#.",
-    "......#######################.#.", ".....########################..#",
-    ".....########################..#", ".....###############....#####..#",
-    "....###############......####..#", "....###############.......####.#",
-    "....###############.......######", "...################.......######",
-    "...################......######.", "..##################.....######.",
-    ".##############################.", ".#############################..",
-    "##############################..", "#############################...",
-    "..##########################....", "..........#################.....",
-    ".............############.......", "................#######.........",
+    ".........#####......", ".......#########....",
+    "......###########...", ".....#############..",
+    ".....##############.", "....###############.",
+    "....##############.#", "...###############.#",
+    "...##########..###.#", "...#########....##.#",
+    "..##########....####", "..##########....####",
+    ".###########...####.", ".##################.",
+    "##################..", "##################..",
+    "......##########....", ".........######.....",
 };
-#define LOGO_W 32
-#define LOGO_H 28
-
-/* The wordmark as readable source: '#' full block, other characters are box drawing (the shadow). */
-static const char *const WORD_SRC[] = {
-    "######b ##b########b##b  ##b ######b #######b",
-    "##rqq##b##|aqq##rqqd##|  ##|##rqqq##b##rqqqqd",
-    "######rd##|   ##|   #######|##|   ##|#######b",
-    "##rqqqd ##|   ##|   ##rqq##|##|   ##|aqqqq##|",
-    "##|     ##|   ##|   ##|  ##|a######rd#######|",
-    "aqd     aqd   aqd   aqd  aqd aqqqqqd aqqqqqqd",
-};
-#define WORD_W 45
-
-/* b ╗  r ╔  d ╝  a ╚  q ═  | ║ */
-static const char *word_glyph(char c, int *shadow) {
-    *shadow = 1;
-    switch (c) {
-    case '#': *shadow = 0; return "\xe2\x96\x88"; /* █ */
-    case 'b': return "\xe2\x95\x97";              /* ╗ */
-    case 'r': return "\xe2\x95\x94";              /* ╔ */
-    case 'd': return "\xe2\x95\x9d";              /* ╝ */
-    case 'a': return "\xe2\x95\x9a";              /* ╚ */
-    case 'q': return "\xe2\x95\x90";              /* ═ */
-    case '|': return "\xe2\x95\x91";              /* ║ */
-    default: *shadow = 0; return " ";
-    }
-}
-
-/* violet -> rose -> amber */
-static void gradient(double t, int rgb[3]) {
-    static const double st[3][4] = { { 0.0, 124, 92, 246 }, { 0.45, 236, 92, 140 }, { 1.0, 255, 196, 96 } };
-    if (t < 0) t = 0;
-    if (t > 1) t = 1;
-    int k = t <= st[1][0] ? 0 : 1;
-    double u = (t - st[k][0]) / (st[k + 1][0] - st[k][0]);
-    for (int i = 0; i < 3; i++) rgb[i] = (int)(st[k][i + 1] + (st[k + 1][i + 1] - st[k][i + 1]) * u);
-}
-
-static void put_fg(const int c[3], double scale) {
-    char e[40];
-    snprintf(e, sizeof(e), "\x1b[38;2;%d;%d;%dm", (int)(c[0] * scale), (int)(c[1] * scale), (int)(c[2] * scale));
-    out(e);
-}
+#define LOGO_W 20
+#define LOGO_H 18
+#define LOGO_FG "\x1b[38;2;236;236;236m"
 
 /* One text column of the logo (two pixel rows). */
-static void logo_cell(int row, int x, int total) {
+static void logo_cell(int row, int x) {
     int top = LOGO[2 * row][x] == '#', bot = LOGO[2 * row + 1][x] == '#';
-    if (!top && !bot) { out(" "); return; }
-    int ct[3], cb[3];
-    gradient((double)x / total * 0.85 + (2.0 * row) / LOGO_H * 0.15, ct);
-    gradient((double)x / total * 0.85 + (2.0 * row + 1) / LOGO_H * 0.15, cb);
-    if (top && bot) {
-        char e[40];
-        put_fg(ct, 1.0);
-        snprintf(e, sizeof(e), "\x1b[48;2;%d;%d;%dm", cb[0], cb[1], cb[2]);
-        out(e);
-        out("\xe2\x96\x80\x1b[49m"); /* ▀ */
-    } else {
-        put_fg(top ? ct : cb, 1.0);
-        out(top ? "\xe2\x96\x80" : "\xe2\x96\x84"); /* ▀ ▄ */
-    }
-}
-
-static void word_row(int i, int x0, int total) {
-    for (int j = 0; j < WORD_W; j++) {
-        int shadow;
-        const char *g = word_glyph(WORD_SRC[i][j], &shadow);
-        if (*g != ' ') {
-            int c[3];
-            gradient((double)(x0 + j) / total * 0.85 + i / 6.0 * 0.15, c);
-            put_fg(c, shadow ? 0.55 : 1.0);
-        }
-        out(g);
-    }
+    out(top && bot ? "\xe2\x96\x88" : top ? "\xe2\x96\x80" : bot ? "\xe2\x96\x84" : " "); /* █ ▀ ▄ */
 }
 
 /* Text cut to fit max columns (counting UTF-8 characters); keep_end: drop the start instead
@@ -864,33 +799,30 @@ static void banner(const char *os, const char *folder) {
     const char *mode = g_auto ? (C->yolo ? "autonomous mode, no safety checks" : "autonomous mode: risky commands ask first")
                               : "safe mode: every action needs your approval";
     char title[64];
-    snprintf(title, sizeof(title), "local AI agent  v%s", C->version ? C->version : "");
+    snprintf(title, sizeof(title), "  local AI agent  v%s", C->version ? C->version : "");
     if (!C->color) {
         printf("\nPithos agent v%s\n%s\n%s\n%s\n", C->version ? C->version : "", os, folder, mode);
         fflush(stdout);
         return;
     }
-    const char *info[4] = { title, os, folder, mode };
-    int cols = console_columns(), with_logo = cols >= LOGO_W + 2 + WORD_W + 1; /* 80 columns are enough */
-    if (cols < WORD_W + 2) { /* too narrow for any art */
-        printf("\n" BOLD "Pithos agent" RESET " v%s\n" DIM "%s\n%s\n" RESET "%s\n", C->version, os, folder, mode);
-        fflush(stdout);
-        return;
-    }
-    int x0 = with_logo ? LOGO_W + 2 : 0, total = x0 + WORD_W, text_rows = 6 + 1 + 4;
-    int rows = with_logo ? LOGO_H / 2 : text_rows, top = with_logo ? (rows - text_rows) / 2 : 0;
+    const char *info[3] = { os, folder, mode };
+    int cols = console_columns(), with_logo = cols >= LOGO_W + 3 + 40;
     out("\n");
+    /* the text lines (name, system, folder, mode) beside the middle rows of the mark */
+    int rows = with_logo ? LOGO_H / 2 : 4, top = with_logo ? 2 : 0, room = cols - (with_logo ? LOGO_W + 3 : 0) - 1;
     for (int r = 0; r < rows; r++) {
         if (with_logo) {
-            for (int x = 0; x < LOGO_W; x++) logo_cell(r, x, total);
-            out(RESET "  ");
+            out(LOGO_FG);
+            for (int x = 0; x < LOGO_W; x++) logo_cell(r, x);
+            out(RESET "   ");
         }
-        int t = r - top;
-        if (t >= 0 && t < 6) word_row(t, x0, total);
-        else if (t >= 7 && t < text_rows) {
-            int k = t - 7;
-            out(k == 0 ? BOLD : k == 3 ? (g_auto ? YELLOW : GREEN) : DIM);
-            out_fit(info[k], cols - x0 - 1, k == 2);
+        int k = r - top;
+        if (k == 0) {
+            out(BOLD "Pithos" RESET DIM);
+            out_fit(title, room - 6, 0);
+        } else if (k >= 1 && k <= 3) {
+            out(k == 3 ? (g_auto ? YELLOW : GREEN) : DIM);
+            out_fit(info[k - 1], room, k == 2);
         }
         out(RESET "\n");
     }
@@ -938,6 +870,43 @@ static void show_tools(void) {
     json_free(j);
 }
 
+/* ------------------------------------------------------------------ warm-up */
+
+/* While the user writes the first task, the system prompt and the tool schemas (1,400-2,500
+ * tokens) are processed with an empty message and a one-token answer, so the first task only
+ * processes itself. A task sent before it ends waits for the engine lock and reuses it. */
+static struct {
+    Buf req;
+    volatile int stop;
+    PithosThread *th;
+} W;
+
+static void warm_sink(void *u, const char *s, int n) { (void)u; (void)s; (void)n; }
+
+static void warm_run(void *arg) {
+    (void)arg;
+    server_local_chat(W.req.s, W.req.n, warm_sink, NULL, &W.stop);
+}
+
+static void warm_start(void) {
+    buf_add(&W.req, "{\"messages\":[{\"role\":\"system\",\"content\":", -1);
+    buf_json_str(&W.req, g_system, -1);
+    buf_add(&W.req, "},{\"role\":\"user\",\"content\":\"\"}],\"tools\":", -1);
+    buf_add(&W.req, g_tools, -1);
+    buf_add(&W.req, ",\"max_tokens\":1}", -1);
+    W.stop = 0;
+    W.th = thread_create(warm_run, NULL);
+}
+
+static void warm_end(void) {
+    if (W.th) {
+        W.stop = 1; /* still running only if the user quits at once */
+        thread_join(W.th);
+        W.th = NULL;
+    }
+    buf_free(&W.req);
+}
+
 int agent_run(const AgentConfig *cfg) {
     C = cfg;
     g_auto = cfg->autonomous;
@@ -955,6 +924,7 @@ int agent_run(const AgentConfig *cfg) {
         out("\n");
         rc = run_task(cfg->task);
     } else {
+        warm_start();
         out("Type a task, or /help.\n");
         static char line[65536];
         for (;;) {
@@ -981,6 +951,7 @@ int agent_run(const AgentConfig *cfg) {
             rc = run_task(s);
         }
     }
+    warm_end();
     console_on_interrupt(NULL);
     msgs_clear();
     free(M);
