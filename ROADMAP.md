@@ -190,6 +190,10 @@ page to try it in the browser.
   tool, which one, which language or topic, is the draft answer safe to send.
 
 ## Done
+- v0.9.1: the agents' system prompt and tools prepared in advance and the same every day and in
+  every folder (Pandora and the terminal agent), the first checkpoint of every stored conversation
+  kept on disk, answers in the user's language with the request's names kept as written,
+  `/reasoning` and its counter, the white banner, accented PowerShell scripts with the UTF-8 BOM.
 - v0.9.0: d1-2B (experimental), a decision model: every question type, text, JSON and pictures
   (PNG and JPEG decoders, LFM3-VL's vision encoder on the CPU and on Vulkan), `POST /v1/systemone`,
   `--decide`, the `/decide` page, `build.sh --download-model=d1-2b`.
