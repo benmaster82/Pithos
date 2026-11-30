@@ -1088,6 +1088,13 @@ the same in every session and every folder (the date and the working folder go i
 a conversation). The first task then only processes itself, and the prefix stays on disk for the next
 sessions: with Inkling 2 Mini, 2,900 tokens reused in another folder after a restart.
 
+**Your language, your names.** The agent's own notes (date, folder, mode) go before your words, and
+the names in a task that look like files, paths or functions (`somma.ps1`, `docs/note.md`,
+`saluta(nome)`) are repeated in a note to be used exactly as written: models that think in English
+otherwise answer in English and translate them while restating the task (`somma.ps1` became
+`sum.ps1`). With LFM2.5-24B and 8B, tasks written in Italian now get Italian answers and the files
+keep their names. Pandora does the same in agent mode.
+
 **Modes.**
 - **Safe** (default): each tool call is shown before it runs. You answer **y** (run it), **n**
   (skip it), **a** (always allow this tool for the session), or type what to do instead. Your

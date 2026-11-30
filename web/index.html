@@ -738,8 +738,8 @@ function agentPrompt() {
     p += " For facts, news, prices, documentation or anything you are not sure about, search the web and read the best pages instead of guessing, then cite the URLs you used.";
   if (toolsInfo.workspace && names.some((n) => /file|directory|search_text/.test(n)))
     p += " The file tools work inside the user's workspace folder; paths are relative to it.";
-  p += " Call several tools at once when they are independent. Answer in the user's language.";
-  p += " The [Date: ...] note at the start of the first message comes from this interface, not from the user.";
+  p += " Call several tools at once when they are independent. Answer in the language the user writes in, also after tool results in English, and keep the names the user gives (files, folders, functions) exactly as written.";
+  p += " The notes in square brackets at the start of the user's messages (the date, the names in the request) come from this interface, not from the user.";
   if (toolsInfo.env && names.includes("run_command"))
     p += "\n\nThe computer you run commands on:\n" + toolsInfo.env + (toolsInfo.folder ? "\nWorking folder: " + toolsInfo.folder : "") +
       "\nAfter each command read the exit code and the errors; when one fails, fix the cause before trying again.";
@@ -758,6 +758,22 @@ function promptOptions(body) {
   return body;
 }
 
+/* The names in a message that look like files, paths or code (somma.ps1, docs/note.md, conta_parole,
+ * saluta(nome)), repeated in a note: models that think in English otherwise translate them while
+ * restating the request (somma.ps1 became sum.ps1). The same rule as the terminal agent's. */
+function namesNote(text) {
+  const names = [];
+  for (let w of text.match(/[\p{L}\p{N}_.\/\\:-]+(?:\([^()\n]{0,38}\))?/gu) || []) {
+    const call = /\)$/.test(w);
+    if (!call) w = w.replace(/[.:]+$/, "");
+    const ext = /[^.\/\\]\.([\p{L}\p{N}]{1,7})$/u.exec(w);
+    const name = call || w.includes("_") || /[\/\\][\p{L}\p{N}_.:-]/u.test(w) || (ext && /\p{L}/u.test(ext[1]));
+    if (w.length >= 2 && name && !names.some((n) => n.includes(w))) names.push(w);
+    if (names.length === 12) break;
+  }
+  return names.length ? "[Names in the request, to use exactly as written: " + names.join(", ") + "]\n" : "";
+}
+
 function apiMessages(c, agent) {
   const out = [];
   const sys = systemPrompt(agent);
@@ -768,10 +784,16 @@ function apiMessages(c, agent) {
   let dated = !agent;
   for (const m of c.messages) {
     if (m.pending) continue;
-    if (m.role === "user" && !dated) {
-      const d = new Date(c.started).toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
-      out.push({ role: "user", content: "[Date: " + d + "]\n\n" + m.content });
-      dated = true;
+    if (m.role === "user" && agent && typeof m.content === "string") {
+      /* the interface's notes go before the user's words, which end the message */
+      let notes = "";
+      if (!dated) {
+        const d = new Date(c.started).toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
+        notes = "[Date: " + d + "]\n";
+        dated = true;
+      }
+      notes += namesNote(m.content);
+      out.push({ role: "user", content: notes ? notes + "\n" + m.content : m.content });
     } else if (m.role === "user") out.push({ role: "user", content: m.content });
     else if (m.role === "tool") out.push({ role: "tool", tool_call_id: m.tool_call_id, content: m.content || "" });
     else {

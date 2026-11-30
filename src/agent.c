@@ -585,30 +585,76 @@ static int do_call(const Json *call) {
 /* ------------------------------------------------------------------ tasks */
 
 static const char *mode_note(void) {
-    return g_auto ? "\n\n[Autonomous mode: work on your own until the task is done and verified; do not ask for "
-                    "confirmation of each step. Ask only if the goal is unclear or you are stuck.]"
-                  : "\n\n[Safe mode: the user sees and approves each tool call.]";
+    return g_auto ? "[Autonomous mode: work on your own until the task is done and verified; do not ask for "
+                    "confirmation of each step. Ask only if the goal is unclear or you are stuck.]\n"
+                  : "[Safe mode: the user sees and approves each tool call.]\n";
 }
 
 static int g_noted_mode = -1; /* the mode the conversation was last told about (-1: none yet) */
 
+static int name_char(unsigned char c) {
+    return isalnum(c) || c >= 0x80 || strchr("_./\\:-", c);
+}
+
+/* The names in a task that look like files, paths or code (somma.ps1, docs/note.md, conta_parole,
+ * saluta(nome)), repeated in a note: models that think in English otherwise translate them while
+ * restating the task (somma.ps1 became sum.ps1). */
+static void names_note(Buf *t, const char *task) {
+    Buf n = { 0 };
+    int count = 0;
+    for (const char *p = task; *p && count < 12;) {
+        if (!name_char((unsigned char)*p)) { p++; continue; }
+        const char *s = p;
+        while (name_char((unsigned char)*p)) p++;
+        const char *e = p;
+        while (e > s && (e[-1] == '.' || e[-1] == ':')) e--;
+        int call = 0;
+        if (*p == '(') { /* saluta(nome): a function with its parameters */
+            const char *q = p + 1;
+            while (*q && *q != ')' && *q != '(' && *q != '\n' && q - p < 40) q++;
+            if (*q == ')') { call = 1; p = e = q + 1; }
+        }
+        int len = (int)(e - s), ext = 0, sep = 0, und = 0, letter = 0;
+        for (const char *q = e - 1; q > s && *q != '.'; q--) { ext++; letter |= isalpha((unsigned char)*q); }
+        if (ext >= 8 || ext == len - 1 || !memchr(s, '.', len)) ext = 0;
+        for (const char *q = s; q < e; q++) {
+            if ((*q == '/' || *q == '\\') && q + 1 < e && name_char((unsigned char)q[1])) sep = 1;
+            if (*q == '_') und = 1;
+        }
+        if (len < 2 || !(call || und || sep || (ext && letter))) continue;
+        Buf w = { 0 };
+        buf_add(&w, s, len);
+        if (!n.s || !strstr(n.s, w.s)) {
+            buf_add(&n, count ? ", " : "", -1);
+            buf_add(&n, w.s, -1);
+            count++;
+        }
+        buf_free(&w);
+    }
+    if (count) buf_printf(t, "[Names in the request, to use exactly as written: %s]\n", n.s);
+    buf_free(&n);
+}
+
 /* Returns 0 when the model finished, 1 on interruption or error, 2 at the step limit. */
 static int run_task(const char *task) {
     Buf t = { 0 };
+    /* the agent program's notes go before the user's words, which end the message */
     if (nm == 0) { /* the first task of a conversation carries the date and the folder (not the system prompt) */
         char date[64], wd[1100];
         time_t now = time(NULL);
         strftime(date, sizeof(date), "%A, %B %d, %Y", localtime(&now));
         tools_folder(C->tools, wd, sizeof(wd));
-        buf_printf(&t, "[Date: %s | Working folder: %s]\n\n", date, wd);
+        buf_printf(&t, "[Date: %s | Working folder: %s]\n", date, wd);
         g_noted_mode = -1;
     }
     Msg *u = msg_new("user");
-    buf_add(&t, task, -1);
     if (g_auto != g_noted_mode) { /* the mode note: in the first task, then only when /auto or /safe changed it */
         buf_add(&t, mode_note(), -1);
         g_noted_mode = g_auto;
     }
+    names_note(&t, task);
+    if (t.n) buf_add(&t, "\n", 1);
+    buf_add(&t, task, -1);
     u->content = t.s;
     g_fail_sig[0] = 0;
     g_fail_count = 0;
@@ -713,9 +759,11 @@ static void build_system(void) {
             "- Before saying that the task is done, verify the result: run the program or the tests, read the file back.\n"
             "- Several independent tool calls can go in the same answer.\n"
             "- Be brief. At the end, summarize what you did and how you verified it.\n"
-            "- Write your answers in the same language as the user's latest request.\n"
-            "Notes in square brackets inside the user's messages come from the agent program, not from the user: the "
-            "date and working folder at the start, and the mode (safe or autonomous) when it is set or changed.",
+            "- Answer in the language the user writes in, also after tool results in English. Keep the names the "
+            "user gives (files, folders, functions) exactly as written.\n"
+            "Notes in square brackets at the start of the user's messages come from the agent program, not from the "
+            "user (the date and working folder, the mode when it is set or changed, the names in the request): they "
+            "are in English, the user's words follow them.",
             -1);
     if (C->system && *C->system) {
         buf_add(&b, "\n\n", 2);
