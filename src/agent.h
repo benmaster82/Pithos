@@ -15,6 +15,7 @@ typedef struct {
     int max_steps;              /* model calls per task before stopping to ask */
     int max_tokens;             /* per answer (<= 0: until the context is full) */
     int show_think;             /* stream the reasoning instead of a one-line counter */
+    const char *reasoning;      /* reasoning level sent with every request (NULL: the server's); /reasoning changes it */
     int color;                  /* ANSI colors on the terminal */
     const char *version;        /* shown in the start-up banner */
     int banner_shown;           /* agent_banner() already ran (before the model was loaded) */

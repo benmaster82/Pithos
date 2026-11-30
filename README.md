@@ -1120,7 +1120,13 @@ and its end.
 When a command fails, the model sees the exit code and the error and corrects itself. If it repeats
 the exact same failing call three times, it is told to change approach. **Ctrl+C** stops the current
 generation or command and gives the prompt back. During a session: `/auto`, `/safe`, `/reset`,
-`/tools`, `/help`, `/exit`.
+`/tools`, `/reasoning`, `/help`, `/exit`.
+
+**Reasoning.** While the model reasons, a counter shows the tokens and the seconds
+(`thinking... 85 tokens, 18 s`); `--show-think` streams the reasoning instead. `/reasoning
+high|medium|low|off` (or `--reasoning` at start-up) sets how much the model reasons before it acts,
+for every model: with Inkling 2 Mini, `low` halved the reasoning of a short task (208 tokens and
+37 s, then 99 tokens and 20 s).
 
 The shell tools are also available to Pandora with `pithos --server --shell`, behind the usual
 Allow / Deny cards. Pandora receives the same system information and shell rules (`GET /v1/tools`
@@ -1212,6 +1218,10 @@ checkpoint and only processes the rest:
 - **On disk:** conversations are saved to `MODEL.gguf.pithos-cache/` (KV + checkpoints,
   ~20 KB per token) and reloaded when a request continues one. This works after a server restart
   too, and when switching between chats.
+  - A file always keeps the checkpoint at the end of the first message (the system prompt and the
+    tools, shared by every conversation) and the last one, so a new conversation reuses that
+    prefix after a restart too. A request that adds fewer than 64 tokens to a stored conversation
+    (such as the agent warm-up) writes no new file.
   - `--cache-mb` sets the budget (default 4 GB); the least recent conversations are deleted first.
   - `--no-cache` keeps reuse in memory only.
 

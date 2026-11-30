@@ -5,9 +5,10 @@
 
 #define MAX_CK 64
 /* Qwen's recurrent state is ~63 MB a checkpoint (LFM's a few hundred KB, Inkling's up to ~170 MB
- * with its window rows): at most this many bytes of them in memory, and in a stored session
- * those that fit in DISK_CK_BYTES, the last one first, then the first ones and the ones before
- * the last (a new conversation reuses the system prompt and the tools, a continued one the end) */
+ * with its window rows): at most this many bytes of them in memory, and in a stored session the
+ * last one and the first one always, then the next first ones and the ones before the last while
+ * they fit in DISK_CK_BYTES (a new conversation reuses the system prompt and the tools, a
+ * continued one the end) */
 #define CK_BYTES (512ull << 20)
 #define DISK_CK_BYTES (256ull << 20)
 #define FILE_EXT ".pithoskv"
@@ -216,7 +217,12 @@ static int best_ck(const int *pos, int n, int limit) {
     return b;
 }
 
-static int keep_from(const Stored *s) { return s->nck >= 2 ? s->ckpos[s->nck - 2] : s->n; }
+/* A session that reuses a stored one from here on continues it (and overwrites its file on save):
+ * from the checkpoint before the last, and never at the first one alone (the system prompt and
+ * tools that every conversation shares). */
+static int keep_from(const Stored *s) {
+    return s->nck >= 3 ? s->ckpos[s->nck - 2] : s->nck == 2 ? s->ckpos[0] + 1 : s->n;
+}
 
 /* Replace the active session with stored session i, truncated at checkpoint `upto`. */
 static int load_stored(PCache *pc, int i, int upto) {
@@ -321,8 +327,25 @@ void pcache_checkpoint(PCache *pc) {
     }
 }
 
+/* Tokens of the active session beyond what a stored session already restores (its best checkpoint). */
+static int beyond_stored(const PCache *pc) {
+    int best = 0;
+    for (int i = 0; i < pc->nfiles; i++) {
+        const Stored *s = &pc->files[i];
+        int b = best_ck(s->ckpos, s->nck, lcp(s->toks, s->n, pc->toks, pc->n));
+        if (b > best) best = b;
+    }
+    return pc->n - best;
+}
+
+/* A new session that adds only a short tail to a stored one is not written: redoing the tail costs
+ * less than a file (a warm-up request with an empty message would otherwise store the same system
+ * prompt and tools again, ~280 MB a time with Inkling). */
+#define MIN_NEW_TAIL 64
+
 int pcache_save(PCache *pc) {
     if (!pc->use_disk || pc->n == 0) return 0;
+    if (pc->src < 0 && beyond_stored(pc) < MIN_NEW_TAIL) return 0;
     pcache_checkpoint(pc);
     Stored s;
     memset(&s, 0, sizeof(s));
@@ -337,14 +360,16 @@ int pcache_save(PCache *pc) {
     h.model_id = pc->model_id;
     h.n = pc->n;
     h.conv_bytes = ctx_conv_bytes(pc->c);
-    /* the checkpoints written: the last, then by turns the first ones and the ones before the
-     * last, while they fit in DISK_CK_BYTES */
+    /* the checkpoints written: the last and the first (the end of the system prompt and tools,
+     * which a new conversation reuses), then by turns the next first ones and the ones before the
+     * last, while they fit in DISK_CK_BYTES. With Inkling's 164 MB snapshots the first one did not
+     * fit, and every new conversation processed the agent's 3,200-token prefix again. */
     int sel[MAX_CK], ns = 0, keep[MAX_CK] = {0}, varied = 0;
     uint64_t tot = 0, ckb = 0;
     for (int k = 0; k < pc->nck; k++) varied |= pc->ck[k].bytes != h.conv_bytes;
     for (int r = 0; r < pc->nck; r++) {
         const int k = r == 0 ? pc->nck - 1 : r % 2 ? (r - 1) / 2 : pc->nck - 1 - r / 2;
-        if (keep[k] || (r && tot + pc->ck[k].bytes > DISK_CK_BYTES)) continue;
+        if (keep[k] || (r > 1 && tot + pc->ck[k].bytes > DISK_CK_BYTES)) continue;
         keep[k] = 1;
         tot += pc->ck[k].bytes;
     }

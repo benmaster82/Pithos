@@ -52,6 +52,7 @@ typedef struct {
     int gpu_device, gpu_mem, gpu_dense, vk_device;
     int bench_pp, bench_tg;
     int think_budget;           /* THINK_FULL / THINK_OFF / reasoning tokens (--reasoning) */
+    const char *reasoning;      /* --reasoning as given (the terminal agent shows and sends it) */
     SamplerParams sp;
     int sp_set;                 /* SP_* bits: the sampling options given on the command line */
 } Args;
@@ -448,6 +449,7 @@ static int parse_args(int argc, char **argv, Args *a) {
         else if (!strcmp(s, "--seed")) a->sp.seed = (uint64_t)strtoull(NEXT(), NULL, 10);
         else if (!strcmp(s, "--reasoning")) {
             const char *v = NEXT();
+            a->reasoning = v;
             if (!think_parse(v, &a->think_budget)) {
                 fprintf(stderr, "--reasoning: use high, medium, low, off or a number of tokens (got %s)\n", v);
                 return 0;
@@ -1321,6 +1323,7 @@ static int real_main(int argc, char **argv) {
             ac.max_steps = a.max_steps;
             ac.max_tokens = a.n_predict;
             ac.show_think = a.agent_think;
+            ac.reasoning = a.reasoning;
             ac.color = g_color;
             ac.version = VERSION;
             ac.banner_shown = 1;

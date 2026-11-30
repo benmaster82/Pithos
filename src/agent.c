@@ -36,6 +36,8 @@ static int g_auto;
 static Msg *M;
 static int nm, cap_m;
 static char *g_system, *g_tools;
+static char g_effort[24];           /* reasoning level sent with each request ("": the server's) */
+static volatile int g_warming;      /* the prefix warm-up is still running */
 static char g_always[32][64];
 static int n_always;
 static char g_fail_sig[512];
@@ -164,6 +166,10 @@ static void build_request(Buf *b) {
     buf_add(b, "],\"tools\":", -1);
     buf_add(b, g_tools, -1);
     buf_add(b, ",\"stream\":true,\"return_progress\":true", -1);
+    if (g_effort[0]) {
+        buf_add(b, ",\"reasoning_effort\":", -1);
+        buf_json_str(b, g_effort, -1);
+    }
     if (C->max_tokens > 0) buf_printf(b, ",\"max_tokens\":%d", C->max_tokens);
     buf_add(b, "}", 1);
 }
@@ -235,6 +241,7 @@ typedef struct {
     Buf raw, body, content, reasoning, calls;
     int head_done, status, ncalls;
     int think_n, content_started, think_started, progress_shown;
+    double t0;
     char finish[24], error[400];
     int prompt_n, cache_n, predicted_n;
     double prompt_ms, predicted_ms;
@@ -284,8 +291,11 @@ static void on_event(Stream *s, const char *data, int n) {
                 }
                 outn(r->s, r->len);
             } else if (C->color && (s->think_n % 4) == 1) {
-                char m[96];
-                snprintf(m, sizeof(m), "\r\x1b[2K" DIM "  thinking... %d" RESET, s->think_n);
+                char m[120];
+                double dt = time_sec() - s->t0;
+                int hint = dt > 15 && strcmp(g_effort, "low") && strcmp(g_effort, "off");
+                snprintf(m, sizeof(m), "\r\x1b[2K" DIM "  thinking... %d tokens, %.0f s%s" RESET, s->think_n, dt,
+                         hint ? "  (/reasoning low: shorter)" : "");
                 out(m);
             }
         }
@@ -358,9 +368,10 @@ static void stream_free(Stream *s) {
 /* Returns 1 on an answer, 0 on an error (message in s->error), -1 if interrupted. */
 static int model_call(Stream *s) {
     memset(s, 0, sizeof(*s));
+    s->t0 = time_sec();
     Buf req = { 0 };
     build_request(&req);
-    if (C->color) out(DIM "  ..." RESET);
+    if (C->color) out(g_warming ? DIM "  reading the tools first..." RESET : DIM "  ..." RESET);
     server_local_chat(req.s, req.n, sink, s, &g_stop);
     buf_free(&req);
     if (C->show_think && s->think_started && !s->content_started) col(RESET);
@@ -856,7 +867,22 @@ static void show_mode(void) {
 static void show_help(void) {
     out("  /auto   autonomous mode       /safe   safe mode\n"
         "  /reset  new conversation      /tools  list the tools\n"
+        "  /reasoning high|medium|low|off   how much the model reasons before it acts\n"
         "  /exit   quit                  Ctrl+C  stop the current step\n");
+}
+
+/* /reasoning [level]: shows or sets the level sent with the next requests. */
+static void set_reasoning(const char *arg) {
+    while (isspace((unsigned char)*arg)) arg++;
+    int budget;
+    if (*arg && !think_parse(arg, &budget)) {
+        out("use /reasoning high, medium, low, off or a number of tokens\n");
+        return;
+    }
+    if (*arg) snprintf(g_effort, sizeof(g_effort), "%s", arg);
+    char m[120];
+    snprintf(m, sizeof(m), "reasoning: %s\n", g_effort[0] ? g_effort : "high (the server's default)");
+    out(m);
 }
 
 static void show_tools(void) {
@@ -886,6 +912,7 @@ static void warm_sink(void *u, const char *s, int n) { (void)u; (void)s; (void)n
 static void warm_run(void *arg) {
     (void)arg;
     server_local_chat(W.req.s, W.req.n, warm_sink, NULL, &W.stop);
+    g_warming = 0;
 }
 
 static void warm_start(void) {
@@ -893,8 +920,13 @@ static void warm_start(void) {
     buf_json_str(&W.req, g_system, -1);
     buf_add(&W.req, "},{\"role\":\"user\",\"content\":\"\"}],\"tools\":", -1);
     buf_add(&W.req, g_tools, -1);
+    if (g_effort[0]) { /* Inkling writes the level as a system message: part of the prefix */
+        buf_add(&W.req, ",\"reasoning_effort\":", -1);
+        buf_json_str(&W.req, g_effort, -1);
+    }
     buf_add(&W.req, ",\"max_tokens\":1}", -1);
     W.stop = 0;
+    g_warming = 1;
     W.th = thread_create(warm_run, NULL);
 }
 
@@ -910,6 +942,7 @@ static void warm_end(void) {
 int agent_run(const AgentConfig *cfg) {
     C = cfg;
     g_auto = cfg->autonomous;
+    snprintf(g_effort, sizeof(g_effort), "%s", cfg->reasoning ? cfg->reasoning : "");
     console_on_interrupt(on_ctrl_c);
     build_tools();
     build_system();
@@ -947,6 +980,7 @@ int agent_run(const AgentConfig *cfg) {
             if (!strcmp(s, "/safe")) { g_auto = 0; show_mode(); continue; }
             if (!strcmp(s, "/reset")) { msgs_clear(); n_always = 0; out("new conversation\n"); continue; }
             if (!strcmp(s, "/tools")) { show_tools(); continue; }
+            if (!strncmp(s, "/reasoning", 10) && (!s[10] || isspace((unsigned char)s[10]))) { set_reasoning(s + 10); continue; }
             if (!strcmp(s, "/help") || !strcmp(s, "/?")) { show_help(); continue; }
             rc = run_task(s);
         }
