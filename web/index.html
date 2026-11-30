@@ -740,7 +740,7 @@ function agentPrompt() {
     p += " The file tools work inside the user's workspace folder; paths are relative to it.";
   p += " Call several tools at once when they are independent. Answer in the user's language.";
   if (toolsInfo.env && names.includes("run_command"))
-    p += "\n\nThe computer you run commands on:\n" + toolsInfo.env +
+    p += "\n\nThe computer you run commands on:\n" + toolsInfo.env + (toolsInfo.folder ? "\nWorking folder: " + toolsInfo.folder : "") +
       "\nAfter each command read the exit code and the errors; when one fails, fix the cause before trying again.";
   return p;
 }

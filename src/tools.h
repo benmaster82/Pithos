@@ -37,6 +37,8 @@ int tools_confirm(Tools *t, const char *name);
 const char *tools_danger(const char *name, const Json *args);
 /* Operating system, shell used by run_command, working folder and programs found on the PATH,
  * with the syntax rules of that shell: text for the agent's system prompt. */
+/* The working folder as an absolute path. */
+void tools_folder(Tools *t, char *out, int cap);
 const char *tools_env_info(Tools *t);
 /* While set, running commands are stopped and waits return at once (Ctrl+C in the agent). */
 void tools_set_interrupt(Tools *t, int on);

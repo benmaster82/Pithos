@@ -593,11 +593,12 @@ static const char *mode_note(void) {
 /* Returns 0 when the model finished, 1 on interruption or error, 2 at the step limit. */
 static int run_task(const char *task) {
     Buf t = { 0 };
-    if (nm == 0) { /* the first task of a conversation carries the date */
-        char date[64];
+    if (nm == 0) { /* the first task of a conversation carries the date and the folder (not the system prompt) */
+        char date[64], wd[1100];
         time_t now = time(NULL);
         strftime(date, sizeof(date), "%A, %B %d, %Y", localtime(&now));
-        buf_printf(&t, "[Date: %s]\n\n", date);
+        tools_folder(C->tools, wd, sizeof(wd));
+        buf_printf(&t, "[Date: %s | Working folder: %s]\n\n", date, wd);
     }
     Msg *u = msg_new("user");
     buf_add(&t, task, -1);

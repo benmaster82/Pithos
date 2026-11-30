@@ -1084,8 +1084,9 @@ version, the operating system, the folder and the mode beside it. Under 63 colum
 shown, and plain text is printed when the output is not a terminal.
 
 While you write the first task, the agent processes its system prompt and the tool schemas, which are
-the same in every session (the date goes into the first task of a conversation). The first task then
-only processes itself, and the prefix stays on disk for the next sessions.
+the same in every session and every folder (the date and the working folder go into the first task of
+a conversation). The first task then only processes itself, and the prefix stays on disk for the next
+sessions: with Inkling 2 Mini, 2,900 tokens reused in another folder after a restart.
 
 **Modes.**
 - **Safe** (default): each tool call is shown before it runs. You answer **y** (run it), **n**

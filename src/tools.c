@@ -77,73 +77,66 @@ struct Tools {
 enum { B_SEARCH, B_FETCH, B_CALC, B_TIME, B_LS, B_READ, B_FIND, B_GREP, B_WRITE, B_EDIT,
        B_RUN, B_START, B_READP, B_STOPP, B_LISTP };
 
-#define SHELL_PARAM "\"shell\": {\"type\": \"string\", \"description\": \"powershell or cmd on Windows, bash or sh elsewhere (default: the first)\"}"
-#define CWD_PARAM "\"cwd\": {\"type\": \"string\", \"description\": \"folder to run in, relative to the working folder or absolute (default: the working folder)\"}"
+#define SHELL_PARAM "\"shell\": {\"type\": \"string\", \"description\": \"powershell (default) or cmd on Windows, bash (default) or sh elsewhere\"}"
+#define CWD_PARAM "\"cwd\": {\"type\": \"string\", \"description\": \"folder to run in (default: the working folder)\"}"
 
 static const struct { int id; const char *name, *desc, *params; int confirm; } BUILTINS[] = {
     { B_SEARCH, "web_search",
-      "Search the web (DuckDuckGo) and return titles, URLs and snippets of the results. Use it for facts, "
-      "recent events, documentation or anything you are not sure about, then open the best pages with fetch_url.",
-      "{\"type\": \"object\", \"properties\": {\"query\": {\"type\": \"string\", \"description\": \"search terms\"}, "
-      "\"max_results\": {\"type\": \"integer\", \"description\": \"number of results (1-10, default 5)\"}}, \"required\": [\"query\"]}", 0 },
+      "Search the web (DuckDuckGo): titles, URLs and snippets. Open the best results with fetch_url.",
+      "{\"type\": \"object\", \"properties\": {\"query\": {\"type\": \"string\"}, "
+      "\"max_results\": {\"type\": \"integer\", \"description\": \"1-10, default 5\"}}, \"required\": [\"query\"]}", 0 },
     { B_FETCH, "fetch_url",
-      "Download a web page (or text/JSON file) and return its readable text. Long pages come in parts: "
-      "call again with start set to the offset given at the end of the previous part.",
-      "{\"type\": \"object\", \"properties\": {\"url\": {\"type\": \"string\", \"description\": \"http or https URL\"}, "
-      "\"start\": {\"type\": \"integer\", \"description\": \"character offset to start from (default 0)\"}, "
-      "\"max_chars\": {\"type\": \"integer\", \"description\": \"characters to return (default 6000, max 20000)\"}}, \"required\": [\"url\"]}", 0 },
+      "Read a web page or text file as text. Long pages come in parts: call again with start set to the offset "
+      "given at the end.",
+      "{\"type\": \"object\", \"properties\": {\"url\": {\"type\": \"string\"}, "
+      "\"start\": {\"type\": \"integer\", \"description\": \"character offset, default 0\"}, "
+      "\"max_chars\": {\"type\": \"integer\", \"description\": \"default 6000, max 20000\"}}, \"required\": [\"url\"]}", 0 },
     { B_CALC, "calculator",
-      "Evaluate a math expression exactly, e.g. '2^10 / 3' or 'sqrt(2) * pi'. Supports + - * / ^ %, parentheses, "
-      "sqrt, abs, exp, ln, log10, log2, sin, cos, tan, asin, acos, atan, floor, ceil, round, min, max, pi, e.",
+      "Evaluate a math expression exactly, e.g. '2^10 / 3' or 'sqrt(2) * pi' (+ - * / ^ %, sqrt, exp, ln, log10, "
+      "sin, cos, tan, round, min, max, pi, e...).",
       "{\"type\": \"object\", \"properties\": {\"expression\": {\"type\": \"string\"}}, \"required\": [\"expression\"]}", 0 },
     { B_TIME, "get_current_datetime", "Current local date, time, weekday and time zone.",
       "{\"type\": \"object\", \"properties\": {}}", 0 },
-    { B_LS, "list_directory",
-      "List files and folders in the workspace folder. Paths are relative to the workspace ('.' is its root).",
-      "{\"type\": \"object\", \"properties\": {\"path\": {\"type\": \"string\", \"description\": \"folder (default '.')\"}}}", 0 },
-    { B_READ, "read_file",
-      "Read a text file from the workspace folder, with line numbers. Long files come in parts (start_line).",
+    { B_LS, "list_directory", "List a folder of the workspace ('.' is its root).",
+      "{\"type\": \"object\", \"properties\": {\"path\": {\"type\": \"string\", \"description\": \"default '.'\"}}}", 0 },
+    { B_READ, "read_file", "Read a text file with line numbers; long files come in parts (start_line).",
       "{\"type\": \"object\", \"properties\": {\"path\": {\"type\": \"string\"}, \"start_line\": {\"type\": \"integer\", "
-      "\"description\": \"first line (default 1)\"}, \"max_lines\": {\"type\": \"integer\", \"description\": \"default 200\"}}, "
+      "\"description\": \"default 1\"}, \"max_lines\": {\"type\": \"integer\", \"description\": \"default 200\"}}, "
       "\"required\": [\"path\"]}", 0 },
-    { B_FIND, "find_files",
-      "Find files in the workspace folder (recursively) whose name matches a pattern with * and ?, e.g. '*.yaml'.",
+    { B_FIND, "find_files", "Find files recursively by name, with * and ?, e.g. '*.yaml'.",
       "{\"type\": \"object\", \"properties\": {\"pattern\": {\"type\": \"string\"}, \"path\": {\"type\": \"string\", "
-      "\"description\": \"folder to search (default '.')\"}}, \"required\": [\"pattern\"]}", 0 },
-    { B_GREP, "search_text",
-      "Search text inside the files of the workspace folder (case-insensitive). Returns file:line: matching line.",
+      "\"description\": \"default '.'\"}}, \"required\": [\"pattern\"]}", 0 },
+    { B_GREP, "search_text", "Search text in files (case-insensitive); returns file:line: matching line.",
       "{\"type\": \"object\", \"properties\": {\"query\": {\"type\": \"string\"}, \"path\": {\"type\": \"string\", "
-      "\"description\": \"folder to search (default '.')\"}, \"pattern\": {\"type\": \"string\", \"description\": "
-      "\"only files whose name matches, e.g. '*.py' (default all)\"}}, \"required\": [\"query\"]}", 0 },
-    { B_WRITE, "write_file",
-      "Create or overwrite a text file in the workspace folder (parent folders are created).",
+      "\"description\": \"default '.'\"}, \"pattern\": {\"type\": \"string\", \"description\": "
+      "\"file names, e.g. '*.py'\"}}, \"required\": [\"query\"]}", 0 },
+    { B_WRITE, "write_file", "Create or overwrite a text file (parent folders are created).",
       "{\"type\": \"object\", \"properties\": {\"path\": {\"type\": \"string\"}, \"content\": {\"type\": \"string\"}}, "
       "\"required\": [\"path\", \"content\"]}", 1 },
     { B_EDIT, "edit_file",
-      "Replace an exact piece of text in a file of the workspace folder. old_text must match the file exactly "
-      "(spaces and indentation included) and appear only once, unless replace_all is true. Read the file first.",
+      "Replace text in a file. old_text must match exactly (indentation included) and only once, unless "
+      "replace_all. Read the file first.",
       "{\"type\": \"object\", \"properties\": {\"path\": {\"type\": \"string\"}, \"old_text\": {\"type\": \"string\"}, "
-      "\"new_text\": {\"type\": \"string\"}, \"replace_all\": {\"type\": \"boolean\", \"description\": \"replace every "
-      "occurrence (default false)\"}}, \"required\": [\"path\", \"old_text\", \"new_text\"]}", 1 },
+      "\"new_text\": {\"type\": \"string\"}, \"replace_all\": {\"type\": \"boolean\", \"description\": \"default "
+      "false\"}}, \"required\": [\"path\", \"old_text\", \"new_text\"]}", 1 },
     { B_RUN, "run_command", NULL, /* description written at start-up: it names the OS and the shell */
       "{\"type\": \"object\", \"properties\": {\"command\": {\"type\": \"string\"}, " CWD_PARAM ", "
-      "\"timeout\": {\"type\": \"integer\", \"description\": \"seconds before the command is stopped (default 120, max 3600)\"}, "
+      "\"timeout\": {\"type\": \"integer\", \"description\": \"seconds, default 120, max 3600\"}, "
       SHELL_PARAM "}, \"required\": [\"command\"]}", 1 },
     { B_START, "start_process",
-      "Start a command in the background and return at once with a process id: for servers, watchers and anything "
-      "that runs for a long time or forever. Check it later with read_process, stop it with stop_process.",
+      "Start a command in the background (servers, watchers, long jobs) and return its id at once. Follow it with "
+      "read_process, end it with stop_process.",
       "{\"type\": \"object\", \"properties\": {\"command\": {\"type\": \"string\"}, " CWD_PARAM ", "
-      "\"wait\": {\"type\": \"integer\", \"description\": \"seconds to wait for the first output (default 3)\"}, "
+      "\"wait\": {\"type\": \"integer\", \"description\": \"seconds to wait for the first output, default 3\"}, "
       SHELL_PARAM "}, \"required\": [\"command\"]}", 1 },
     { B_READP, "read_process",
-      "Status (running or exit code), elapsed time and the new output of a background process since the last read. "
-      "Can wait for it to finish or for a text to appear in its output.",
+      "Status, run time and new output of a background process; can wait for its end or for a text.",
       "{\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"integer\"}, \"wait\": {\"type\": \"integer\", "
-      "\"description\": \"seconds to wait for the process to end (default 0, max 600)\"}, \"until\": {\"type\": \"string\", "
-      "\"description\": \"stop waiting as soon as this text appears in the output\"}}, \"required\": [\"id\"]}", 0 },
-    { B_STOPP, "stop_process", "Stop a background process (and everything it started) and return its last output.",
+      "\"description\": \"seconds to wait for the end, default 0, max 600\"}, \"until\": {\"type\": \"string\", "
+      "\"description\": \"stop waiting when this text appears\"}}, \"required\": [\"id\"]}", 0 },
+    { B_STOPP, "stop_process", "Stop a background process and its children; returns its last output.",
       "{\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"integer\"}}, \"required\": [\"id\"]}", 0 },
-    { B_LISTP, "list_processes", "List the background processes started with start_process, with status and run time.",
+    { B_LISTP, "list_processes", "The background processes, with status and run time.",
       "{\"type\": \"object\", \"properties\": {}}", 0 },
 };
 #define N_BUILTINS ((int)(sizeof(BUILTINS) / sizeof(BUILTINS[0])))
@@ -1647,9 +1640,8 @@ static void build_env_info(Tools *T) {
                                    "wget", "ssh", "tar", "zip", "unzip", "7z", "pwsh", "bash", "wsl", "winget", "choco",
                                    "scoop", "apt", "dnf", "yum", "pacman", "zypper", "apk", "brew", "sudo", "systemctl",
                                    "sqlite3", "psql", "mysql", "ffmpeg", "jq", "rg", "code" };
-    char os[256], wd[1100];
+    char os[256];
     os_describe(os, sizeof(os));
-    absolute_path(T->workspace[0] ? T->workspace : ".", wd, sizeof(wd));
     Buf b = { 0 }, found = { 0 };
     int has_pwsh = 0;
     for (size_t i = 0; i < sizeof(progs) / sizeof(progs[0]); i++)
@@ -1668,9 +1660,9 @@ static void build_env_info(Tools *T) {
     buf_printf(&b, "Shell for run_command / start_process: %s.\n", bf ? "bash (the default), or sh with shell=\"sh\"" : "sh");
     if (bf) fclose(bf);
 #endif
-    buf_add(&b, "Working folder: ", -1);
-    buf_add(&b, wd, -1);
-    buf_add(&b, " (file tool paths are relative to it; commands run in it unless cwd is given)\n", -1);
+    /* the working folder itself is not written here: it would make the prefix (and its cache) differ for
+     * every folder; the agent names it in the first task, the web UI in its system prompt (from "folder") */
+    buf_add(&b, "File tool paths are relative to the working folder; commands run in it unless cwd is given.\n", -1);
     buf_add(&b, "Programs found on the PATH: ", -1);
     buf_add(&b, found.n ? found.s : "none of the common ones", -1);
     buf_add(&b, " (others are probably not installed: check before relying on them)\n\nCommand rules for this system:\n", -1);
@@ -1704,6 +1696,8 @@ static void build_env_info(Tools *T) {
     T->env_info = b.s;
     buf_free(&found);
 }
+
+void tools_folder(Tools *T, char *out, int cap) { absolute_path(T->workspace[0] ? T->workspace : ".", out, cap); }
 
 const char *tools_env_info(Tools *T) {
     if (!T->env_info) build_env_info(T);
@@ -2012,15 +2006,13 @@ Tools *tools_create(const ToolsConfig *cfg) {
         snprintf(t->name, sizeof(t->name), "%s", BUILTINS[i].name);
         if (id == B_RUN) {
             Buf d = { 0 };
-            buf_add(&d, "Run a shell command and wait for it to end (or for the timeout). Returns the exit code, the run "
-                        "time, and stdout and stderr separately. ", -1);
+            buf_add(&d, "Run a shell command and wait for its end: exit code, run time, stdout and stderr. ", -1);
 #if defined(_WIN32)
-            buf_add(&d, "This computer runs Windows: commands use Windows PowerShell 5.1 syntax by default "
-                        "(shell=\"cmd\" for cmd.exe).", -1);
+            buf_add(&d, "Windows PowerShell 5.1 syntax by default (shell=\"cmd\" for cmd.exe).", -1);
 #else
-            buf_add(&d, "Commands use bash syntax (sh if bash is missing).", -1);
+            buf_add(&d, "Bash syntax (sh if bash is missing).", -1);
 #endif
-            buf_add(&d, " Programs that keep running (servers, watchers) need start_process instead.", -1);
+            buf_add(&d, " Servers and watchers need start_process.", -1);
             t->desc = d.s;
         } else {
             t->desc = dupstr(BUILTINS[i].desc);
@@ -2113,8 +2105,12 @@ void tools_list_json(Tools *T, Buf *b) {
         buf_json_str(b, m->error, -1);
         buf_add(b, "}", 1);
     }
+    char wd[1100];
+    tools_folder(T, wd, sizeof(wd));
     buf_add(b, "],\"workspace\":", -1);
     buf_json_str(b, T->workspace, -1);
+    buf_add(b, ",\"folder\":", -1);
+    buf_json_str(b, wd, -1);
     buf_printf(b, ",\"web\":%s", T->has_curl ? "true" : "false");
     lock_release(T->lock);
     if (T->cfg.shell) { /* the system and shell rules the model needs to write commands */
