@@ -728,10 +728,12 @@ function enabledTools() {
   return toolsInfo.tools.filter((t) => !settings.disabledTools.includes(t.function.name));
 }
 
+/* The agent's system prompt holds nothing that changes from day to day (the date goes with the
+ * first user message): with the tool schemas it is the same prefix for every conversation, which
+ * the server processes once and then reuses, also after a restart (see warmAgent). */
 function agentPrompt() {
-  const d = new Date().toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
   const names = enabledTools().map((t) => t.function.name);
-  let p = "You are Pandora, an assistant running locally on the user's computer, with tools. Today is " + d + ".";
+  let p = "You are Pandora, an assistant running locally on the user's computer, with tools.";
   if (names.includes("web_search"))
     p += " For facts, news, prices, documentation or anything you are not sure about, search the web and read the best pages instead of guessing, then cite the URLs you used.";
   if (toolsInfo.workspace && names.some((n) => /file|directory|search_text/.test(n)))
@@ -743,13 +745,33 @@ function agentPrompt() {
   return p;
 }
 
+const systemPrompt = (agent) => [agent ? agentPrompt() : "", settings.system.trim()].filter(Boolean).join("\n\n");
+const toolDefs = () => enabledTools().map((t) => ({ type: "function", function: t.function }));
+
+/* What a request adds that changes how the prompt is written (the reasoning level is a system
+ * message for some models). */
+function promptOptions(body) {
+  if (settings.keepThink) body.chat_template_kwargs = { preserve_thinking: true };
+  const effort = thinkLevel();
+  if (effort) body.reasoning_effort = effort;
+  return body;
+}
+
 function apiMessages(c, agent) {
   const out = [];
-  const sys = [agent ? agentPrompt() : "", settings.system.trim()].filter(Boolean).join("\n\n");
+  const sys = systemPrompt(agent);
   if (sys) out.push({ role: "system", content: sys });
+  /* the day the conversation started, written into its first message: it stays the same for every
+   * later request of the conversation, so their prompts keep reusing each other */
+  if (!c.started) c.started = Date.now();
+  let dated = !agent;
   for (const m of c.messages) {
     if (m.pending) continue;
-    if (m.role === "user") out.push({ role: "user", content: m.content });
+    if (m.role === "user" && !dated) {
+      const d = new Date(c.started).toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
+      out.push({ role: "user", content: "[Date: " + d + "]\n\n" + m.content });
+      dated = true;
+    } else if (m.role === "user") out.push({ role: "user", content: m.content });
     else if (m.role === "tool") out.push({ role: "tool", tool_call_id: m.tool_call_id, content: m.content || "" });
     else {
       const a = { role: "assistant", content: m.content || "" };
@@ -765,12 +787,11 @@ function apiMessages(c, agent) {
 async function generate(c, agent) {
   const msg = { role: "assistant", content: "", reasoning: "", pending: true };
   const body = { messages: apiMessages(c, agent), stream: true, return_progress: true, stream_options: { include_usage: true } };
-  if (agent) body.tools = enabledTools().map((t) => ({ type: "function", function: t.function }));
+  if (agent) body.tools = toolDefs();
   c.messages.push(msg);
   for (const k of ["temperature", "top_k", "top_p", "min_p", "repeat_penalty", "max_tokens"]) if (settings[k] !== null && settings[k] !== "") body[k] = Number(settings[k]);
-  if (settings.keepThink) body.chat_template_kwargs = { preserve_thinking: true };
-  const effort = thinkLevel();
-  if (effort) body.reasoning_effort = effort;
+  promptOptions(body);
+  if (agent) warmKey = agentKey();   /* this request leaves the prefix in the cache */
   renderThread();
   if (stick) $("scroll").scrollTop = $("scroll").scrollHeight;
   let thinkStart = 0;
@@ -917,7 +938,7 @@ function send(text) {
   speakStop();
   let c = current();
   if (!c) {
-    c = { id: uid(), title: titleOf(text), updated: Date.now(), messages: [] };
+    c = { id: uid(), title: titleOf(text), updated: Date.now(), started: Date.now(), messages: [] };
     chats.push(c);
     currentId = c.id;
     store.set("pithos.current", c.id);
@@ -949,6 +970,8 @@ async function loadProps() {
     server.reasoning = p.reasoning || null;
     server.audio = !!(p.modalities && p.modalities.audio);
     server.speech = !!(p.modalities && p.modalities.speech);
+    server.decision = !!p.decision;
+    server.ready = true;
     $("talkLink").hidden = !(server.speech && server.audio);
     renderThinkSel();
     renderMic();
@@ -958,6 +981,7 @@ async function loadProps() {
     setStatus(busy ? "busy" : "ok");
     if (!current() || !current().messages.length) renderThread();
     renderCtx();
+    warmAgent();
   } catch (e) {
     setStatus("off");
   }
@@ -975,6 +999,50 @@ async function loadTools() {
   if ($("settings").open) renderToolList();
   /* MCP servers start in the background: refresh until they are ready */
   if (toolsInfo.servers.some((s) => s.status === "starting")) setTimeout(loadTools, 2000);
+  else warmAgent();
+}
+
+/* The agent's system prompt and tool schemas are 1500-2500 tokens: processing them is most of the
+ * wait before a first answer (over a minute on the 24B, more while its weights are still on disk).
+ * Once the tools are ready the page sends them with an empty message and a one-token answer; the
+ * server keeps the prefix (in memory and on disk) and the first real message reuses it. Sent again
+ * only when the prefix changes; a message sent meanwhile waits for it and reuses it too. */
+let warmKey = "", warmPct = null;
+const agentKey = () => JSON.stringify([systemPrompt(true), toolDefs(), promptOptions({})]);
+
+async function warmAgent() {
+  if (!server.ready || server.decision || !settings.agent || !enabledTools().length || busy || warmPct !== null) return;
+  if (toolsInfo.servers.some((s) => s.status === "starting")) return;
+  const key = agentKey();
+  if (key === warmKey) return;
+  warmKey = key;
+  const body = promptOptions({ messages: [{ role: "system", content: systemPrompt(true) }, { role: "user", content: "" }],
+                               tools: toolDefs(), max_tokens: 1, stream: true, return_progress: true });
+  warmPct = 0;
+  try {
+    const r = await fetch("/v1/chat/completions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (r.ok) {
+      const reader = r.body.getReader(), dec = new TextDecoder();
+      let buf = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let k;
+        while ((k = buf.indexOf("\n\n")) >= 0) {
+          const line = buf.slice(0, k);
+          buf = buf.slice(k + 2);
+          if (!line.startsWith("data: ") || line === "data: [DONE]") continue;
+          const pp = JSON.parse(line.slice(6)).prompt_progress;
+          /* shown only when there is something to process (a cached prefix comes back at once) */
+          if (pp && pp.total - pp.cache > 64) { warmPct = Math.round((100 * (pp.processed - pp.cache)) / (pp.total - pp.cache)); renderAgentBtn(); }
+        }
+      }
+    }
+  } catch (e) {}
+  warmPct = null;
+  renderAgentBtn();
+  warmAgent();   /* the settings may have changed meanwhile */
 }
 
 function renderAgentBtn() {
@@ -982,7 +1050,10 @@ function renderAgentBtn() {
   const n = enabledTools().length;
   b.hidden = !toolsInfo.tools.length;
   b.classList.toggle("on", settings.agent && n > 0);
-  b.innerHTML = I.tool + "Agent" + '<span class="count">' + (settings.agent ? n + " tools" : "off") + "</span>";
+  const preparing = settings.agent && warmPct > 0 && warmPct < 100;
+  b.innerHTML = I.tool + "Agent" + '<span class="count">' + (preparing ? "preparing " + warmPct + "%" : settings.agent ? n + " tools" : "off") + "</span>";
+  b.title = preparing ? "The model is reading the tools once, so that the first message starts sooner"
+                      : "Agent mode: the model can use tools (web, files, MCP)";
   b.setAttribute("aria-pressed", settings.agent ? "true" : "false");
 }
 
@@ -1070,6 +1141,7 @@ function saveSettings() {
   store.set("pithos.settings", settings);
   applyTheme();
   renderAgentBtn();
+  warmAgent();
 }
 
 /* ---------------- dictation ---------------- */
@@ -1433,11 +1505,13 @@ $("thinkSel").addEventListener("change", (ev) => {
   settings.reasoning = server.reasoning && v === server.reasoning.default ? null : v;
   store.set("pithos.settings", settings);
   renderThinkSel();
+  warmAgent();
 });
 $("agentBtn").addEventListener("click", () => {
   settings.agent = !settings.agent;
   store.set("pithos.settings", settings);
   renderAgentBtn();
+  warmAgent();
 });
 $("scroll").scrollTop = $("scroll").scrollHeight;
 $("input").focus();

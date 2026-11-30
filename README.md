@@ -1056,8 +1056,16 @@ Built-in tools, run by the server:
 | `calculator`, `get_current_datetime` | exact arithmetic, local date and time |
 
 The server starts with a 16k-token context, because tool results take space. The agent system prompt
-and the tool list (~1,200 tokens) stay cached after the first request, so each later step only
-processes the new result.
+and the tool list (about 1,400 tokens with the built-in tools, more with MCP servers) are the same in
+every conversation:
+
+- **Prepared in advance:** as soon as the tools are ready, Pandora sends them once with an empty
+  message (the **Agent** button shows "preparing N%"), and the server keeps them in memory and on
+  disk ([Prompt reuse](#prompt-reuse)). The first message reuses them, also after a server restart:
+  on the 24B with a 4 GB laptop GPU, about 4 s instead of over a minute.
+- **The same every day:** the date goes into the first message of a conversation, not into the
+  system prompt, so the prefix does not change from one day to the next.
+- **Each later step** only processes the new result.
 
 ### Terminal agent
 `pithos --agent` starts an agent session in the current folder: you give it a task, it works through
