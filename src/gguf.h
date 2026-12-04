@@ -37,6 +37,8 @@ typedef struct {
     uint64_t nbytes;
 } GGUFTensor;
 
+#define GGUF_MAX_SPLIT 16
+
 typedef struct {
     MappedFile mf;
     uint32_t version;
@@ -45,8 +47,12 @@ typedef struct {
     GGUFTensor *tensors;
     uint64_t alignment;
     const uint8_t *data_start;
+    MappedFile split[GGUF_MAX_SPLIT];   /* the other files of a split model (-0000k-of-0000n.gguf) */
+    int n_split;
 } GGUF;
 
+/* A split model (split.count > 1) is opened from its first file: the others are mapped too and
+ * their tensors join the list; the metadata is the first file's. */
 int  gguf_open(GGUF *g, const char *path, char *err, int errlen);
 void gguf_close(GGUF *g);
 

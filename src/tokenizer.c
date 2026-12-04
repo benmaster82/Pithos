@@ -23,7 +23,8 @@ struct Tokenizer {
     int byte_tok[256];
     int *special; int n_special;            /* control/user tokens, longest first */
     int bos, eos;
-    int qwen;                               /* tokenizer.ggml.pre "qwen35": its regex, merges always applied */
+    int qwen;                               /* tokenizer.ggml.pre "qwen35" or "qwen4": its regex */
+    int all_merges;                         /* "qwen35": merges always applied (no ignore_merges) */
     int o200k;                              /* "inkling2": the GPT-4o regex (words split by case) */
 };
 
@@ -241,7 +242,8 @@ Tokenizer *tok_load(const GGUF *g, char *err, int errlen) {
     t->eos = (int)gguf_get_int(g, "tokenizer.ggml.eos_token_id", -1);
     uint64_t pl = 0;
     const char *pre = gguf_get_str(g, "tokenizer.ggml.pre", &pl);
-    t->qwen = pre && pl == 6 && !memcmp(pre, "qwen35", 6);
+    t->all_merges = pre && pl == 6 && !memcmp(pre, "qwen35", 6);
+    t->qwen = t->all_merges || (pre && pl == 5 && !memcmp(pre, "qwen4", 5));
     t->o200k = pre && pl == 8 && !memcmp(pre, "inkling2", 8);
     return t;
 }
@@ -259,8 +261,8 @@ void tok_free(Tokenizer *t) {
 static int bpe_word(const Tokenizer *t, const unsigned char *s, int n, int *out, int max_out, int count) {
     /* ignore_merges (tokenizer.json of LFM2 / LFM2.5 / LFM3, llama.cpp for the lfm2 pre-tokenizer):
      * a word that is itself in the vocabulary is one token, even where the merges would split it.
-     * Qwen's tokenizer does not set it. */
-    if (n <= 64 && !t->qwen) { /* the vocabulary holds the byte-level form: each byte as its own symbol's text */
+     * Qwen3.5's tokenizer does not set it, Qwen4's does. */
+    if (n <= 64 && !t->all_merges) { /* the vocabulary holds the byte-level form: each byte as its own symbol's text */
         char enc[64 * 2];
         int el = 0, ok = 1;
         for (int i = 0; i < n && ok; i++) {

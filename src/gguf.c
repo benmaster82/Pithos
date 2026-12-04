@@ -100,6 +100,87 @@ static void skip_value(Rd *r, uint32_t type) {
     }
 }
 
+/* the n tensor infos at r (after the metadata), their data in mf after the alignment padding */
+static int read_tensors(const MappedFile *mf, Rd *r, uint64_t alignment, GGUFTensor *ts, uint64_t n_t,
+                        char *err, int errlen) {
+    for (uint64_t i = 0; i < n_t && r->ok; i++) {
+        GGUFTensor *t = &ts[i];
+        uint64_t nl = rd_u64(r);
+        if (r->p + nl > r->end) { r->ok = 0; break; }
+        size_t cp = nl < sizeof(t->name) - 1 ? (size_t)nl : sizeof(t->name) - 1;
+        memcpy(t->name, r->p, cp);
+        t->name[cp] = 0;
+        r->p += nl;
+        t->n_dims = rd_u32(r);
+        for (int d = 0; d < 4; d++) t->ne[d] = 1;
+        for (uint32_t d = 0; d < t->n_dims && d < 4; d++) t->ne[d] = (int64_t)rd_u64(r);
+        t->type = rd_u32(r);
+        t->offset = rd_u64(r);
+    }
+    if (!r->ok) { snprintf(err, errlen, "corrupt GGUF tensor info"); return 0; }
+    uint64_t pos = (uint64_t)(r->p - mf->data);
+    pos = (pos + alignment - 1) / alignment * alignment;
+    const uint8_t *data_start = mf->data + pos;
+    for (uint64_t i = 0; i < n_t; i++) {
+        GGUFTensor *t = &ts[i];
+        int bs = ggml_block_size(t->type), tsz = ggml_type_size(t->type);
+        if (!tsz) { snprintf(err, errlen, "tensor %s has unsupported type %u", t->name, t->type); return 0; }
+        uint64_t n = 1;
+        for (int d = 0; d < 4; d++) n *= (uint64_t)t->ne[d];
+        t->nbytes = n / bs * tsz;
+        t->data = data_start + t->offset;
+        if (t->data + t->nbytes > mf->data + mf->size) {
+            snprintf(err, errlen, "tensor %s out of file bounds (truncated download?)", t->name);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* the files 2..n of a split model, named like the first one ("...-00001-of-00003.gguf") */
+static int open_splits(GGUF *g, const char *path, int n_split, char *err, int errlen) {
+    const size_t pl = strlen(path);
+    const char *tail = "-00001-of-00000.gguf";
+    const size_t tl = strlen(tail);
+    if (n_split > GGUF_MAX_SPLIT + 1 || pl < tl || memcmp(path + pl - tl, "-00001-of-", 10)) {
+        snprintf(err, errlen, "split model: open its first file (-00001-of-%05d.gguf)", n_split);
+        return 0;
+    }
+    for (int k = 2; k <= n_split; k++) {
+        char p[1024];
+        if (pl >= sizeof(p)) { snprintf(err, errlen, "path too long"); return 0; }
+        memcpy(p, path, pl + 1);
+        snprintf(p + pl - tl, sizeof(p) - (pl - tl), "-%05d-of-%05d.gguf", k, n_split);
+        MappedFile *mf = &g->split[g->n_split];
+        if (!map_file(mf, p)) { snprintf(err, errlen, "split model: cannot open/map '%s'", p); return 0; }
+        g->n_split++;
+        Rd r = { mf->data, mf->data + mf->size, 1 };
+        if (mf->size < 24 || memcmp(r.p, "GGUF", 4) != 0) { snprintf(err, errlen, "'%s' is not a GGUF file", p); return 0; }
+        r.p += 4;
+        rd_u32(&r);
+        const uint64_t n_t = rd_u64(&r), n_kv = rd_u64(&r);
+        uint64_t alignment = 32;
+        for (uint64_t i = 0; i < n_kv && r.ok; i++) {
+            const uint64_t kl = rd_u64(&r);
+            const uint8_t *key = r.p;
+            r.p += kl;
+            const uint32_t type = rd_u32(&r);
+            if (kl == 17 && !memcmp(key, "general.alignment", 17) && type == GGUF_T_U32 && r.p + 4 <= r.end) {
+                uint32_t a; memcpy(&a, r.p, 4); alignment = a;
+            }
+            skip_value(&r, type);
+        }
+        if (!r.ok) { snprintf(err, errlen, "'%s': corrupt GGUF metadata", p); return 0; }
+        GGUFTensor *ts = (GGUFTensor *)realloc(g->tensors, sizeof(GGUFTensor) * (size_t)(g->n_tensors + n_t));
+        if (!ts) { snprintf(err, errlen, "out of memory"); return 0; }
+        g->tensors = ts;
+        memset(ts + g->n_tensors, 0, sizeof(GGUFTensor) * (size_t)n_t);
+        if (!read_tensors(mf, &r, alignment, ts + g->n_tensors, n_t, err, errlen)) return 0;
+        g->n_tensors += n_t;
+    }
+    return 1;
+}
+
 int gguf_open(GGUF *g, const char *path, char *err, int errlen) {
     memset(g, 0, sizeof(*g));
     if (!map_file(&g->mf, path)) { snprintf(err, errlen, "cannot open/map '%s'", path); return 0; }
@@ -132,36 +213,10 @@ int gguf_open(GGUF *g, const char *path, char *err, int errlen) {
     }
     if (!r.ok) { snprintf(err, errlen, "corrupt GGUF metadata"); goto fail; }
     g->alignment = (uint64_t)gguf_get_int(g, "general.alignment", 32);
-    for (uint64_t i = 0; i < g->n_tensors && r.ok; i++) {
-        GGUFTensor *t = &g->tensors[i];
-        uint64_t nl = rd_u64(&r);
-        size_t cp = nl < sizeof(t->name) - 1 ? (size_t)nl : sizeof(t->name) - 1;
-        memcpy(t->name, r.p, cp);
-        t->name[cp] = 0;
-        r.p += nl;
-        t->n_dims = rd_u32(&r);
-        for (int d = 0; d < 4; d++) t->ne[d] = 1;
-        for (uint32_t d = 0; d < t->n_dims && d < 4; d++) t->ne[d] = (int64_t)rd_u64(&r);
-        t->type = rd_u32(&r);
-        t->offset = rd_u64(&r);
-    }
-    if (!r.ok) { snprintf(err, errlen, "corrupt GGUF tensor info"); goto fail; }
-    uint64_t pos = (uint64_t)(r.p - g->mf.data);
-    pos = (pos + g->alignment - 1) / g->alignment * g->alignment;
-    g->data_start = g->mf.data + pos;
-    for (uint64_t i = 0; i < g->n_tensors; i++) {
-        GGUFTensor *t = &g->tensors[i];
-        int bs = ggml_block_size(t->type), ts = ggml_type_size(t->type);
-        if (!ts) { snprintf(err, errlen, "tensor %s has unsupported type %u", t->name, t->type); goto fail; }
-        uint64_t n = 1;
-        for (int d = 0; d < 4; d++) n *= (uint64_t)t->ne[d];
-        t->nbytes = n / bs * ts;
-        t->data = g->data_start + t->offset;
-        if (t->data + t->nbytes > g->mf.data + g->mf.size) {
-            snprintf(err, errlen, "tensor %s out of file bounds (truncated download?)", t->name);
-            goto fail;
-        }
-    }
+    if (!read_tensors(&g->mf, &r, g->alignment, g->tensors, g->n_tensors, err, errlen)) goto fail;
+
+    const int n_split = (int)gguf_get_int(g, "split.count", 1);
+    if (n_split > 1 && !open_splits(g, path, n_split, err, errlen)) goto fail;
     return 1;
 fail:
     gguf_close(g);
@@ -172,6 +227,7 @@ void gguf_close(GGUF *g) {
     free(g->kv);
     free(g->tensors);
     unmap_file(&g->mf);
+    for (int i = 0; i < g->n_split; i++) unmap_file(&g->split[i]);
     memset(g, 0, sizeof(*g));
 }
 

@@ -776,7 +776,12 @@ static int chat_turn(Engine *e, const char *user, int first) {
     Str p = { 0 };
     const int fam = chat_family(e->m);
     if (first) {
-        if (fam != CHAT_QWEN) str_add(&p, "<|startoftext|>", -1);   /* Qwen's template has no BOS */
+        if (!CHAT_IS_QWEN(fam)) str_add(&p, "<|startoftext|>", -1);   /* Qwen's template has no BOS */
+        if (fam == CHAT_QWEN4) {   /* Qwen4's template opens with the reasoning effort */
+            str_add(&p, "<|im_start|>system\nReasoning effort is set to ", -1);
+            str_add(&p, e->a->think_budget == THINK_OFF ? "off" : "high", -1);
+            str_add(&p, ".<|im_end|>\n", -1);
+        }
         if (e->a->system && *e->a->system) {
             str_add(&p, "<|im_start|>system\n", -1);
             str_add(&p, e->a->system, -1);
@@ -1048,8 +1053,8 @@ static int real_main(int argc, char **argv) {
     char err[256];
     Model m;
     if (!model_load(&m, a.model, err, sizeof(err))) { fprintf(stderr, "error: %s\n", err); return 1; }
-    if (chat_family(&m) == CHAT_QWEN) {
-        /* Qwen3.6's model card, thinking mode: near-greedy sampling makes it repeat itself while it
+    if (CHAT_IS_QWEN(chat_family(&m))) {
+        /* Qwen3.6's and Qwen4's model cards, thinking mode: near-greedy sampling makes it repeat itself while it
          * reasons. The options given on the command line win. */
         if (!(a.sp_set & SP_TEMP)) a.sp.temp = 1.0f;
         if (!(a.sp_set & SP_TOP_K)) a.sp.top_k = 20;
@@ -1115,6 +1120,11 @@ static int real_main(int argc, char **argv) {
     /* Inkling 2 and the decision models (their attention mask) run on Vulkan only: --gpu auto takes
      * a discrete NVIDIA GPU, as for dense models */
     int ik_auto = 0;
+    if (m.hc && (a.gpu_auto || a.gpu_use)) {
+        if (!a.gpu_auto) fprintf(stderr, "GPU: Qwen4 runs on the CPU for now\n");
+        a.gpu_auto = 0;
+        a.gpu_use = 0;
+    }
     if ((m.ik || m.decision) && (a.gpu_auto || a.gpu_use)) {
         if (!a.gpu_auto && (a.gpu_use & (USE_CL | USE_DX)))
             fprintf(stderr, "GPU: %s runs on Vulkan only (not OpenCL / Direct3D 12)\n", m.ik ? "Inkling 2" : "a decision model");
@@ -1293,7 +1303,7 @@ static int real_main(int argc, char **argv) {
         sc.api_key = a.api_key;
         sc.n_predict = a.n_predict;
         sc.sp = a.sp;
-        sc.sp_auto = chat_family(&m) == CHAT_QWEN && !(a.sp_set & (SP_TEMP | SP_TOP_P));
+        sc.sp_auto = CHAT_IS_QWEN(chat_family(&m)) && !(a.sp_set & (SP_TEMP | SP_TOP_P));
         sc.info = info;
         sc.verbose = a.verbose || a.stats;
         sc.open_browser = a.open_browser;
@@ -1385,8 +1395,9 @@ static int real_main(int argc, char **argv) {
         const int bos = m.add_bos;
         ids[0] = tok_bos(tk);
         int nt = bos + tok_encode(tk, txt, (int)fl, 0, ids + bos, (int)fl + 1);
-        const int nc = a.n_ctx, nchunks = nt / nc, first = nc / 2;
-        float *lg = (float *)malloc(sizeof(float) * (size_t)nc * m.n_vocab);
+        const int nc = a.n_ctx, nchunks = nt / nc, first = nc / 2, nb = a.n_batch < nc ? a.n_batch : nc;
+        /* the logits of one batch at a time: a whole chunk's would not fit with a large vocabulary */
+        float *lg = (float *)malloc(sizeof(float) * (size_t)nb * m.n_vocab);
         double nll = 0;
         int count = 0;
         double tp = time_sec();
@@ -1396,21 +1407,25 @@ static int real_main(int argc, char **argv) {
             int save = tk0[0];
             if (bos) tk0[0] = tok_bos(tk);
             ctx_reset(ctx);
-            const int ok = ctx_forward_all(ctx, tk0, nc, lg);
+            int ok = 1;
+            for (int b0 = 0; b0 < nc && ok; b0 += nb) {
+                const int n = nc - b0 < nb ? nc - b0 : nb;
+                ok = ctx_forward_all(ctx, tk0 + b0, n, lg);
+                for (int j = b0 > first ? b0 : first; ok && j < b0 + n && j < nc - 1; j++) {
+                    const float *l = lg + (size_t)(j - b0) * m.n_vocab;
+                    float mx = l[0];
+                    for (int v = 1; v < m.n_vocab; v++) if (l[v] > mx) mx = l[v];
+                    double se = 0;
+                    for (int v = 0; v < m.n_vocab; v++) se += exp((double)l[v] - mx);
+                    nll += -(l[ids[(size_t)ch * nc + j + 1]] - mx - log(se));
+                    count++;
+                }
+            }
             tk0[0] = save;
             if (!ok) {
                 fprintf(stderr, "\nperplexity aborted: the GPU failed\n");
                 status = 1;
                 break;
-            }
-            for (int j = first; j < nc - 1; j++) {
-                const float *l = lg + (size_t)j * m.n_vocab;
-                float mx = l[0];
-                for (int v = 1; v < m.n_vocab; v++) if (l[v] > mx) mx = l[v];
-                double se = 0;
-                for (int v = 0; v < m.n_vocab; v++) se += exp((double)l[v] - mx);
-                nll += -(l[ids[(size_t)ch * nc + j + 1]] - mx - log(se));
-                count++;
             }
             printf("[%d]%.4f ", ch + 1, exp(nll / count));
             fflush(stdout);

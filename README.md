@@ -144,7 +144,7 @@ On Linux / macOS the binary is `build/pithos`, with the same options. For the co
 [Xbox One](#xbox-one): the app is built on a Windows PC and installed over the network.
 
 ### Downloading the model
-Three models are validated, and Qwen3.6 and Inkling 2 Mini are experimental. Choose by the memory of your computer:
+Three models are validated, and Qwen3.6, Inkling 2 Mini and Qwen4 are experimental. Choose by the memory of your computer:
 
 | Model | Download | RAM | Best for |
 |---|---:|---:|---|
@@ -153,6 +153,7 @@ Three models are validated, and Qwen3.6 and Inkling 2 Mini are experimental. Cho
 | [LFM3-1.7B](#lfm3-17b-small-and-fast) (dense) | 1.0 GiB | 4 GB | modest hardware, the fastest with a GPU (the whole model in VRAM), the Xbox One |
 | [Qwen3.6-35B-A3B](#qwen36-35b-a3b-experimental) (MoE, experimental) | 19.1 GiB | 16 GB | the largest; it runs from disk when it does not fit in RAM, best with a GPU |
 | [Inkling 2 Mini](#inkling-2-mini-experimental) (looped MoE, experimental) | 10.9 GiB | 16 GB | strong at coding and agents for its size; each token runs 48 layers |
+| [Qwen4-35B-A3B](#qwen4-35b-a3b-experimental) (MoE, experimental, CPU only) | 21.8 GiB in two files | 16 GB | the newest Qwen; 11 of its 21.8 GiB are an n-gram table read a few rows per token |
 
 For speech, [LFM3-Audio-2B](#lfm3-audio-2b-speech-input-and-output-experimental) (experimental,
 1.2 GiB with its audio projector, 4 GB of RAM) transcribes, translates, speaks and holds voice
@@ -404,6 +405,37 @@ with `-m`:
 ```
 build/pithos -m models/Qwen3.6-35B-A3B-Q4_K_M.gguf -i
 build/pithos -m models/Qwen3.6-35B-A3B-Q4_K_M.gguf --server --open
+```
+
+### Qwen4-35B-A3B (experimental)
+[Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) keeps the layer stack of Qwen3.6
+(30 Gated DeltaNet layers, 10 of attention, 256 experts of which 8 plus a shared one per token) and
+adds three things Pithos implements:
+
+- **hyper-connections**: four residual streams instead of one, mixed by a small low-rank network
+  before each block and at the output, in place of the layer norms;
+- **n-gram embeddings**: on one layer, the bigram and trigram ending at each token pick 16 rows of a
+  table of 160 million rows (11 GB in the second file), gated and passed through a short causal
+  convolution. Only those rows are read, so the table stays on disk;
+- **sparse attention**: past 2,048 tokens of context, each attention layer reads only the 512 blocks
+  of 4 positions its indexer scores best, plus the token's own incomplete block.
+
+For now it runs on the CPU only. The tokenizer gives the same ids as llama.cpp, and the perplexity on
+the license text with 512-token chunks is 1.2347 (llama.cpp b12977: 1.2368). On the reference laptop
+it reads prompts at about 9 tok/s and generates at 5–6 tok/s, with part of the model read from disk.
+
+| | |
+|---|---|
+| Files | `Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf` and `-00002-of-00002.gguf`, folder `UD-IQ2_XXS` of [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) |
+| Sizes | 11,876,524,128 and 11,520,258,240 bytes: keep about 24 GB free on the disk |
+| SHA-256 | `514843cfeff9b3d621db01b91ede4607b8796b2a3ad84a22120914bbc1cfa295`, `419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4` |
+| License | Apache 2.0 (see the model card) |
+
+Keep the two files in the same folder and pass the first one with `-m`:
+
+```
+build/pithos -m models/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf -i
+build/pithos -m models/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf --server --open
 ```
 
 ### Inkling 2 Mini (experimental)

@@ -67,7 +67,8 @@ typedef struct {
     PithosLock *lock;
     int t_im_end, t_eot, t_eos, t_think_end, t_tc_start, t_tc_end;
     int lfm3;                   /* LFM3 template: XML tool calls, <tools> block, <think></think> on past turns */
-    int qwen;                   /* Qwen3.5 / 3.6 template (render_chat_qwen), XML tool calls as LFM3 */
+    int qwen;                   /* Qwen3.5 / 3.6 template (render_chat_qwen), XML tool calls as LFM3; Qwen4 too */
+    int qwen4;                  /* Qwen4's template (render_chat_qwen4) */
     int reasons;                /* template_reasons: 0 for LFM3-Audio (no reasoning blocks) */
     int t_audio, t_think_start, t_audio_out, t_text_end, t_mixed_start, t_audio_start;
     /* Inkling 2: its blocks' header, content kinds and end (render_chat_inkling, on_token) */
@@ -907,6 +908,127 @@ static int render_chat_qwen(const Json *messages, const Json *tools, int preserv
     return ok;
 }
 
+/* ------------------------------------------------------------------ chat template (Qwen4) */
+
+/* One assistant message of Qwen4's template: <think>reasoning|trim</think>content|trim, then the
+ * tool calls back to back; keep = 0 drops the reasoning (preserve_thinking off, before the last
+ * user turn) */
+static int render_assistant_qwen4(Buf *b, const Json *m, int keep, char *err, int errlen) {
+    Buf cb = { 0 }, rb = { 0 };
+    const char *cs, *rs = "";
+    int cn, rn = 0;
+    content_trim(&cb, json_get(m, "content"), &cs, &cn);
+    const Json *th = json_get(m, "reasoning_content");
+    if (!th) th = json_get(m, "reasoning");
+    if (th && keep) content_trim(&rb, th, &rs, &rn);
+    buf_add(b, "<|im_start|>assistant\n<think>", -1);
+    buf_add(b, rs, rn);
+    buf_add(b, "</think>", -1);
+    buf_add(b, cs, cn);
+    const Json *calls = json_get(m, "tool_calls");
+    int ok = 1;
+    if (calls && calls->t == J_ARR)
+        for (const Json *tc = calls->child; tc && ok; tc = tc->next) {
+            const Json *fn = json_get(tc, "function");
+            if (!fn) fn = tc;
+            const char *name = json_str(json_get(fn, "name"), NULL);
+            if (!name) { snprintf(err, (size_t)errlen, "tool call without a function name"); ok = 0; break; }
+            buf_add(b, "<tool_call>\n<function=", -1);
+            buf_add(b, name, -1);
+            buf_add(b, ">\n", 2);
+            const Json *args = json_get(fn, "arguments");
+            Json *parsed = NULL;
+            if (args && args->t == J_STR) {   /* OpenAI clients send arguments as a JSON-encoded string */
+                parsed = json_parse(args->s, args->len, err, errlen);
+                if (!parsed && args->len > 0) {
+                    const char *t = args->s;
+                    while (*t == ' ') t++;
+                    if (*t) { snprintf(err, (size_t)errlen, "tool call arguments are not valid JSON"); ok = 0; break; }
+                }
+                args = parsed;
+            }
+            if (args && args->t == J_OBJ)
+                for (const Json *a = args->child; a; a = a->next) {
+                    buf_add(b, "<parameter=", -1);
+                    buf_add(b, a->key, -1);
+                    buf_add(b, ">\n", 2);
+                    render_value_lfm3(b, a);   /* strings verbatim, the rest as JSON */
+                    buf_add(b, "\n</parameter>\n", -1);
+                }
+            json_free(parsed);
+            buf_add(b, "</function>\n</tool_call>", -1);
+        }
+    if (ok && err) err[0] = 0;
+    buf_add(b, "<|im_end|>\n", -1);
+    buf_free(&cb);
+    buf_free(&rb);
+    return ok;
+}
+
+/* render_chat for Qwen4's template: a system turn with the reasoning effort and the tools first,
+ * then every message as it is (system and user contents untrimmed), tool results in turns of
+ * their own; the generation prompt opens the reasoning block, closed at once with effort off */
+static int render_chat_qwen4(const Json *messages, const Json *tools, int preserve_thinking, int think, Toks *out,
+                             int **bounds, int *nbounds, Buf *text, char *err, int errlen) {
+    int nb = 0, cap = messages->n + 2, ok = 1;
+    *bounds = (int *)malloc(sizeof(int) * (size_t)cap);
+    Buf seg = { 0 }, cb = { 0 };
+    buf_add(&seg, "<|im_start|>system\nReasoning effort is set to ", -1);
+    buf_add(&seg, think ? "high" : "off", -1);
+    buf_add(&seg, ".", 1);
+    if (tools && tools->t == J_ARR && tools->n > 0) {
+        buf_add(&seg, "\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\n"
+                      "You are provided with function signatures within <tools></tools> XML tags:\n<tools>\n", -1);
+        for (const Json *t = tools->child; t; t = t->next) {
+            json_write(&seg, t);
+            buf_add(&seg, "\n", 1);
+        }
+        buf_add(&seg, "</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n"
+                      "<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n"
+                      "</function>\n</tool_call>", -1);
+    }
+    buf_add(&seg, "<|im_end|>\n", -1);
+    push_segment(out, text, &seg, bounds, &nb, &cap);
+    int idx = 0, last_user = -1;
+    for (const Json *m = messages->child; m; m = m->next, idx++)
+        if (!strcmp(json_str(json_get(m, "role"), ""), "user")) last_user = idx;
+    idx = 0;
+    for (const Json *m = messages->child; m && ok; m = m->next, idx++) {
+        const char *role = json_str(json_get(m, "role"), NULL);
+        if (!role) { snprintf(err, (size_t)errlen, "message %d has no role", idx); ok = 0; break; }
+        if (!strcmp(role, "developer")) role = "system";
+        seg.n = 0;
+        if (!strcmp(role, "assistant")) {
+            ok = render_assistant_qwen4(&seg, m, preserve_thinking || idx >= last_user, err, errlen);
+        } else if (!strcmp(role, "tool")) {
+            cb.n = 0;
+            render_content(&cb, json_get(m, "content"));
+            buf_add(&seg, "<|im_start|>tool\n", -1);
+            buf_add(&seg, cb.s ? cb.s : "", cb.n);
+            buf_add(&seg, "\n<|im_end|>\n", -1);
+        } else if (!strcmp(role, "system") || !strcmp(role, "user")) {
+            cb.n = 0;
+            render_content(&cb, json_get(m, "content"));
+            buf_add(&seg, "<|im_start|>", -1);
+            buf_add(&seg, role, -1);
+            buf_add(&seg, "\n", 1);
+            buf_add(&seg, cb.s ? cb.s : "", cb.n);
+            buf_add(&seg, "<|im_end|>\n", -1);
+        } else {
+            snprintf(err, (size_t)errlen, "unexpected message role '%s'", role);
+            ok = 0;
+        }
+        if (ok) push_segment(out, text, &seg, bounds, &nb, &cap);
+    }
+    seg.n = 0;
+    buf_add(&seg, think ? think_on_prompt(CHAT_QWEN4) : think_off_prompt(CHAT_QWEN4), -1);
+    push_segment(out, text, &seg, bounds, &nb, &cap);
+    *nbounds = nb;
+    buf_free(&seg);
+    buf_free(&cb);
+    return ok;
+}
+
 /* ------------------------------------------------------------------ chat template (Inkling 2) */
 
 /* JSON with the separators "," and ":" (tojson(separators=(",", ":"))), keys sorted if sort
@@ -1118,6 +1240,7 @@ static int render_chat_inkling(const Json *messages, const Json *tools, Toks *ou
  * message starts (the last one is the start of the generation prompt). */
 static int render_chat(const Json *messages, const Json *tools, int preserve_thinking, int think, Toks *out,
                        int **bounds, int *nbounds, Buf *text, char *err, int errlen) {
+    if (S.qwen4) return render_chat_qwen4(messages, tools, preserve_thinking, think, out, bounds, nbounds, text, err, errlen);
     if (S.qwen) return render_chat_qwen(messages, tools, preserve_thinking, think, out, bounds, nbounds, text, err, errlen);
     if (S.ik) return render_chat_inkling(messages, tools, out, bounds, nbounds, text, err, errlen);
     const Json *msg = messages->child;
@@ -1540,8 +1663,8 @@ const char *think_on_prompt(int family) {
 }
 
 int chat_family(const Model *m) {
-    return !strcmp(m->arch, "qwen35moe") ? CHAT_QWEN : !strcmp(m->arch, "lfm3") ? CHAT_LFM3
-           : !strcmp(m->arch, "inkling2_loop") ? CHAT_INKLING : CHAT_LFM2;
+    return !strcmp(m->arch, "qwen35moe") ? CHAT_QWEN : !strcmp(m->arch, "qwen4exp") ? CHAT_QWEN4
+           : !strcmp(m->arch, "lfm3") ? CHAT_LFM3 : !strcmp(m->arch, "inkling2_loop") ? CHAT_INKLING : CHAT_LFM2;
 }
 
 int template_reasons(const Model *m) {
@@ -2268,6 +2391,7 @@ static void handle_chat(Conn *c, const Json *body) {
         Json *msg = json_parse(mj.s, mj.n, NULL, 0);
         int ok = msg != NULL;
         if (ok && S.ik) ok = render_message_inkling(&a, msg, messages, err, sizeof(err));
+        else if (ok && S.qwen4) ok = render_assistant_qwen4(&a, msg, 1, err, sizeof(err));
         else if (ok && S.qwen) ok = render_assistant_qwen(&a, msg, preserve, err, sizeof(err));
         else if (ok && S.lfm3) ok = render_assistant_lfm3(&a, msg, preserve, err, sizeof(err));
         else if (ok) ok = render_assistant(&a, g.reasoning.s, g.reasoning.n, g.content.s, g.content.n, preserve,
@@ -2966,7 +3090,8 @@ void server_attach(const ServerConfig *cfg, Model *m, Context *ctx, Tokenizer *t
     S.t_mixed_start = tok_find(tk, "<|mixed_start|>");
     S.t_audio_start = tok_find(tk, "<|audio_start|>");
     S.lfm3 = chat_family(m) == CHAT_LFM3;
-    S.qwen = chat_family(m) == CHAT_QWEN;
+    S.qwen = CHAT_IS_QWEN(chat_family(m));
+    S.qwen4 = chat_family(m) == CHAT_QWEN4;
     S.reasons = template_reasons(m);
     S.t_tc_start = tok_find(tk, S.lfm3 || S.qwen ? "<tool_call>" : "<|tool_call_start|>");
     S.t_tc_end = tok_find(tk, S.lfm3 || S.qwen ? "</tool_call>" : "<|tool_call_end|>");

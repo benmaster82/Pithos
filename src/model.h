@@ -57,6 +57,17 @@ typedef struct {
     const float *ik_q_norm, *ik_k_norm, *ik_v_norm;                /* full-attention layers; SWA: attn_norm */
     const float *ik_attn_query, *ik_ffn_query;  /* depth-attention queries [1 or 3][dim] (NULL on layer 0), [dim] */
     const float *ik_gu_scale, *ik_down_scale;   /* per-expert output scales [n_expert], or NULL */
+    /* Qwen4 hyper-connections, before the token mixer (attn) and before the MoE (ffn): the norm
+     * gammas [hc][dim], [down | inject] [hc_lr + hc][hc * dim] and up [hc * dim][hc_lr] */
+    const float *hc_attn_norm, *hc_ffn_norm;
+    Mat hc_attn_di, hc_attn_up, hc_ffn_di, hc_ffn_up;
+    /* Qwen4 PLE (its one n-gram embedding layer): key [hc * dim][ple_dim], value [dim][ple_dim],
+     * the grouped norm gammas [hc][dim] and the depthwise conv taps [hc * dim][ple_conv_k] */
+    Mat ple_key, ple_value;
+    const float *ple_norm_key, *ple_norm_query, *ple_norm_conv, *ple_conv;
+    /* Qwen4 sparse attention's indexer (F32): q [idx_heads * idx_dim][dim], k [idx_dim][dim], norms [idx_dim] */
+    Mat idx_q, idx_k;
+    const float *idx_q_norm, *idx_k_norm;
 } Layer;
 
 /* Inkling 2: what a core layer gets from the previous pass (controllers of its q, k, v and FFN inputs) */
@@ -90,6 +101,20 @@ typedef struct {
     float qk_clip, rel_clip, log_alpha, situ_beta, situ_lb, exp_scale, softcap;
     const float *embd_norm, *out_query;     /* [dim]: norm of the token embeddings, depth query of the output */
     IkLoop *ik_loop;                /* [loop_end - loop_start] */
+    /* Qwen4 (qwen4exp): hc residual streams of dim each instead of one, mixed by low-rank
+     * hyper-connections (rank hc_lr) around every block and at the output (hc_head_*); the
+     * DeltaNet output gate is a sigmoid (gdn_sigmoid); n-gram hash embeddings on layer ple_layer:
+     * ple_n_heads rows of ple_dim from ple_table, the rows of head h at ple_off[h] + hash % ple_voc[h] */
+    int hc, hc_lr, gdn_sigmoid;
+    const float *hc_head_norm;
+    Mat hc_head_down, hc_head_up;
+    int ple_layer, ple_ngram, ple_per_gram, ple_n_heads, ple_dim, ple_conv_k, ple_eos, ple_img;
+    uint64_t ple_mult[4];
+    uint32_t ple_off[16], ple_voc[16];
+    Mat ple_table;
+    /* Qwen4 sparse attention: a token attends to the qsa_topk / qsa_kpool blocks of qsa_kpool
+     * positions its indexer scores best, plus its incomplete block; 0: dense */
+    int qsa_kpool, qsa_topk, idx_heads, idx_dim;
     void **owned; int n_owned;      /* tensors converted at load (BF16 -> F32) */
     Mat embed, output;
     const float *final_norm;
