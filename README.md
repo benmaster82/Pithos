@@ -421,16 +421,19 @@ adds three things Pithos implements:
   of 4 positions its indexer scores best, plus the token's own incomplete block.
 
 With Vulkan (the default on a discrete GPU) every layer runs on the GPU and the routed experts on the
-CPU, as for Qwen3.6; past 2,048 tokens each attention layer stops for the CPU to choose the blocks
-its tokens read. The n-gram rows are read from the table on disk by the CPU and sent with each pass.
+CPU, as for Qwen3.6; the most used experts also live in the VRAM that is left (about 750 of them,
+1.3 GB, on a 4 GB GPU), and the GPU computes them while the CPU computes the others. Past 2,048
+tokens each attention layer stops for the CPU to choose the blocks its tokens read. The n-gram rows
+are read from the table on disk by the CPU and sent with each pass.
 
-| Qwen4-35B-A3B UD-IQ2_XXS on the reference laptop (6-core CPU, 16 GB, 4 GB laptop GPU), `--bench 512,64`, warm | Prompt | Generation |
+| Qwen4-35B-A3B UD-IQ2_XXS on the reference laptop (6-core CPU, 16 GB, 4 GB laptop GPU), `--bench 512,128`, warm | Prompt | Generation |
 |---|---:|---:|
 | Pithos, CPU only (`--gpu off`) | 12.0 tok/s | 6.0 tok/s |
-| **Pithos, Vulkan (default here)** | **45.0 tok/s** | **16.0 tok/s** |
+| Pithos, Vulkan, every routed expert on the CPU (`PITHOS_VK_NOEXP=1`) | 45.0 tok/s | 14.9 tok/s |
+| **Pithos, Vulkan (default here)** | **52.3 tok/s** | **18.3 tok/s** |
 
 The tokenizer gives the same ids as llama.cpp, and the perplexity matches llama.cpp b12977: 1.2347
-(Vulkan 1.2330) against 1.2368 on the license text in 512-token chunks; 3.1678 against 3.1568 on this
+(Vulkan 1.2352) against 1.2368 on the license text in 512-token chunks; 3.1678 against 3.1568 on this
 README in chunks of 2,304 tokens, where the sparse attention works past 2,048 (3.1753 with dense
 attention; the first chunk on Vulkan 4.3712, on the CPU 4.3692).
 

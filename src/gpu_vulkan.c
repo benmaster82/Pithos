@@ -2305,8 +2305,13 @@ static int q4_init(Vulkan *v, const Model *m, int n_ctx, int n_batch, char *info
         snprintf(info, (size_t)infolen, "not enough GPU memory for a %d-token context and %d-token batches", n_ctx, t->B);
         return 0;
     }
-    snprintf(info, (size_t)infolen, "every layer on the GPU, the routed experts on the CPU, %.0f MB of KV cache, "
-             "%.0f MB of state, %.0f MB of activations", 2.0 * t->kv_half / 1048576.0, t->cs_bytes / 1048576.0,
+    const size_t used = top + kv_bytes + t->cs_bytes + len * 4;
+    double xmb = 0;
+    const int nx = getenv("PITHOS_VK_NOEXP") ? 0 : xp_init(v, m, used, &xmb);
+    char xs[96] = "";
+    if (nx) snprintf(xs, sizeof(xs), "; up to %d of the most used ones in VRAM (%.0f MB)", nx, xmb);
+    snprintf(info, (size_t)infolen, "every layer on the GPU, the routed experts on the CPU%s, %.0f MB of KV cache, "
+             "%.0f MB of state, %.0f MB of activations", xs, 2.0 * t->kv_half / 1048576.0, t->cs_bytes / 1048576.0,
              top / 1048576.0);
     return 1;
 }
@@ -3067,7 +3072,8 @@ static int xp_init(Vulkan *v, const Model *m, size_t used, double *mb) {
             o = p->toff[l * 3 + 2] + ((p->tm[l * 3 + 2].gpu_row * (size_t)ws[2]->rows + 255) & ~(size_t)255);
         }
         for (int k = 0; k < 3 && ok && !t->ik; k++) {
-            ok = vmat_init(&p->tm[l * 3 + k], ws[k], ws[k]->data);
+            /* Qwen4's IQ experts as nibbles, as Inkling's */
+            ok = vmat_init(&p->tm[l * 3 + k], ws[k], ws[k]->data) || (t->q4 && vmat_init_iq(&p->tm[l * 3 + k], ws[k], ws[k]->data));
             p->toff[l * 3 + k] = o;
             o += (p->tm[l * 3 + k].gpu_row * (size_t)ws[k]->rows + 255) & ~(size_t)255;
         }

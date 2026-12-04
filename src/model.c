@@ -3364,6 +3364,9 @@ int ctx_forward_all(Context *c, const int *tokens, int n, float *out) {
     for (int i = 0; i < n; i += c->n_batch) {
         int nb = n - i < c->n_batch ? n - i : c->n_batch;
         forward_chunk(c, tokens + i, nb, 0, out + (size_t)i * c->m->n_vocab);
+        /* the expert caches in VRAM fill as in ctx_forward, so that --ppl measures them too */
+        if (c->gpu) gpu_rebalance(c->gpu, nb == 1 ? 2 : 16);
+        if (c->vk_exp) vk_rebalance(c->vk, nb == 1 ? 2 : 16);
         if (lost_state(c)) return 0;
     }
     return 1;
