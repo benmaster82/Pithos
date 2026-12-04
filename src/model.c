@@ -960,6 +960,7 @@ struct Context {
     /* Qwen4 scratch, n_batch rows: the residual streams [hc][dim], normalized streams, the mixer
      * gate [hc * dim], [down | inject] [hc_lr + hc], inject weights [hc], PLE rows [ple_n_heads * ple_dim] */
     float *hcr, *hcx, *hcg, *hcl, *hci, *pe;
+    int *pe_ids;                /* the token ids of those rows (the Vulkan pass's n-gram conv keeps them) */
     block_q8_K *hcq;
     /* Qwen4 sparse attention: per QSA layer the indexer's raw keys [n_ctx][idx_dim] (f16, beside the
      * KV cache) and its block keys [n_ctx / qsa_kpool][idx_dim], valid for the first ixv[layer]
@@ -1120,8 +1121,9 @@ Context *ctx_create(Model *m, ThreadPool *pool, int n_ctx, int n_batch) {
         c->hcl = (float *)amalloc(sizeof(float) * B * (size_t)(m->hc_lr + m->hc));
         c->hci = (float *)amalloc(sizeof(float) * B * (size_t)m->hc);
         c->pe = (float *)amalloc(sizeof(float) * B * (size_t)m->ple_n_heads * m->ple_dim);
+        c->pe_ids = (int *)amalloc(sizeof(int) * B);
         c->hcq = (block_q8_K *)amalloc(sizeof(block_q8_K) * B * (HD / QK_K));
-        if (!c->hcr || !c->hcx || !c->hcg || !c->hcl || !c->hci || !c->pe || !c->hcq) { ctx_free(c); return NULL; }
+        if (!c->hcr || !c->hcx || !c->hcg || !c->hcl || !c->hci || !c->pe || !c->pe_ids || !c->hcq) { ctx_free(c); return NULL; }
     }
     if (m->qsa_kpool) {
         const size_t id = (size_t)m->idx_dim;
@@ -1168,7 +1170,7 @@ void ctx_free(Context *c) {
     void *a[] = { c->kc, c->vc, c->conv, c->x, c->h, c->big, c->tmp, c->out, c->gate, c->rope, c->logits, c->hq, c->tq,
                   c->fg, c->fu, c->fq, c->rlog, c->selw, c->sel, c->a_tok, c->a_slot, c->tok_a, c->xg,
                   c->eg, c->eu, c->eq, c->eo, c->scores, c->gy, c->on_gpu, c->ga_e, c->ga_t, c->qg,
-                  c->ik.arena, c->ik.qin, c->ik.eq, c->hcr, c->hcx, c->hcg, c->hcl, c->hci, c->pe, c->hcq,
+                  c->ik.arena, c->ik.qin, c->ik.eq, c->hcr, c->hcx, c->hcg, c->hcl, c->hci, c->pe, c->pe_ids, c->hcq,
                   c->ixr, c->ixp, c->ixq, c->ixk, c->qsel, c->qseln };
     for (size_t i = 0; i < sizeof(a) / sizeof(a[0]); i++) aligned_free(a[i]);
     free(c->task_job); free(c->task_r0); free(c->task_r1); free(c->last_used);
@@ -1203,7 +1205,15 @@ int ctx_set_vk(Context *c, struct Vulkan *v, char *info, int infolen) {
     const char *env = getenv("PITHOS_VK_MIN"), *dense = getenv("PITHOS_VK_DENSE"), *chunks = getenv("PITHOS_VK_CHUNKS");
     c->vk_min = env && atoi(env) > 0 ? atoi(env) : DX_MIN_TOKENS;
     info[0] = 0;
-    if (c->m->hc) {   /* Qwen4: the dense matmuls of prompt chunks on the GPU, the rest on the CPU */
+    if (c->m->hc && v && !(dense && dense[0] == '0') && vk_dense_init(v, c->m, c->n_ctx, c->n_batch, info, infolen)) {
+        c->vk_dense = 1;   /* Qwen4: every layer on the GPU but the routed experts, while the context fits dense attention */
+        c->vk_chunks = !(chunks && chunks[0] == '0');
+        c->vk_exp = vk_experts_on(v);
+        c->kv_gpu_n = 0;
+        c->conv_gpu_ok = 0;
+        return 1;
+    }
+    if (c->m->hc) {   /* Qwen4 without that: the dense matmuls of prompt chunks on the GPU, the rest on the CPU */
         c->vk_min = env && atoi(env) > 0 ? atoi(env) : 8;
         c->vk_dense = c->vk_chunks = c->vk_exp = 0;
         snprintf(info, (size_t)infolen, "the dense matmuls of prompts (%d tokens or more), experts and single tokens on the CPU", c->vk_min);
@@ -2256,6 +2266,14 @@ static void vk_moe(void *arg, int layer, const float *h, const float *lg, const 
         for (int e = 0; e < E; e++) prefetch_expert(c, &m->layers[layer + 1], e);
     }
     memcpy(c->h, h, sizeof(float) * (size_t)n * D);
+    const float *ah = L->idx_k.data ? vk_q4_attn_in(c->vk, layer) : NULL;
+    if (ah) {   /* Qwen4: the indexer's keys of this attention layer, for the CPU's sparse attention later */
+        job_clear(c);
+        job_add_f(c, &L->idx_k, ah, D, n, c->ixk, L->idx_k.rows);
+        job_run(c, CAT_ATTN);
+        for (int t = 0; t < n; t++)
+            KS.f32_to_f16_row(c->ixk + (size_t)t * m->idx_dim, c->ixr + ((size_t)L->attn_idx * c->n_ctx + c->pos + t) * m->idx_dim, m->idx_dim);
+    }
     for (int t = 0; t < n; t++) {   /* the router's logits, then the shared expert's gate */
         memcpy(c->rlog + (size_t)t * E, lg + (size_t)t * (E + 1), sizeof(float) * (size_t)E);
         s[t] = 1.f / (1.f + expf(-lg[(size_t)t * (E + 1) + E]));
@@ -2269,6 +2287,33 @@ static void vk_moe(void *arg, int layer, const float *h, const float *lg, const 
 }
 
 static void ik_moe(Context *c, const Layer *L, int ip, int n);
+static void ple_gather(Context *c, int n);
+static void qsa_select(Context *c, const Layer *L, int n);
+
+/* Qwen4 on Vulkan past the indexer's budget: the positions an attention layer's tokens attend to,
+ * chosen as on the CPU (qsa_select) from the layer's input rows h, as lists of count, positions */
+static void vk_sel(void *arg, int layer, const float *h, int n, uint32_t *lists, int stride) {
+    Context *c = (Context *)arg;
+    const Model *m = c->m;
+    const Layer *L = &m->layers[layer];
+    const int D = m->dim, row = m->qsa_topk + m->qsa_kpool;
+    job_clear(c);
+    job_add_f(c, &L->idx_q, h, D, n, c->ixq, L->idx_q.rows);
+    job_add_f(c, &L->idx_k, h, D, n, c->ixk, L->idx_k.rows);
+    job_run(c, CAT_ATTN);
+    qsa_select(c, L, n);
+    for (int t = 0; t < n; t++) {
+        uint32_t *o = lists + (size_t)t * stride;
+        const int p = c->pos + t;
+        if (c->qseln[t]) {
+            o[0] = (uint32_t)c->qseln[t];
+            for (int i = 0; i < c->qseln[t]; i++) o[1 + i] = (uint32_t)c->qsel[(size_t)t * row + i];
+        } else {   /* every position up to its own */
+            o[0] = (uint32_t)(p + 1);
+            for (int i = 0; i <= p; i++) o[1 + i] = (uint32_t)i;
+        }
+    }
+}
 static void softcap(const Model *m, float *l, size_t n);
 
 /* Inkling: the physical layer of the step-th slot run (prelude, the passes of the core, coda), -1 past the last */
@@ -2337,6 +2382,13 @@ static void forward_vk(Context *c, const int *tokens, int n, float *logits) {
     }
     vk_dense_set_moe(c->vk, m->ik ? vk_moe_ik : vk_moe, c);
     c->ik_step = 0;
+    if (m->hc) {   /* Qwen4: the n-gram embedding rows, read here from the table on disk */
+        c->toks = tokens;
+        ple_gather(c, n);
+        c->toks = NULL;
+        vk_q4_set_ple(c->vk, c->pe, c->pe_ids);
+        vk_q4_set_sel(c->vk, m->qsa_kpool ? vk_sel : NULL, c);
+    }
     if (!vk_dense_forward(c->vk, c->x, n, rope, m->swa_window > 0 ? rope_swa : NULL, pos0, logits ? c->logits : NULL,
                           logits ? c->tmp : NULL)) {
         memset(c->logits, 0, sizeof(float) * (size_t)m->n_vocab);   /* the GPU failed: the message says so */
@@ -2344,6 +2396,9 @@ static void forward_vk(Context *c, const int *tokens, int n, float *logits) {
         c->gpu_lost = 1;
     } else if (logits && m->ik) {
         softcap(m, c->logits, (size_t)m->n_vocab);
+    } else if (logits && m->hc) {   /* Qwen4: the output mixer's row */
+        memcpy(c->h, c->tmp, sizeof(float) * (size_t)D);
+        c->hidden_ok = 1;
     } else if (logits) {   /* the last residual row: ctx_hidden */
         rmsnorm(c->h, c->tmp, m->final_norm, D, m->eps);
         c->hidden_ok = 1;
@@ -2957,12 +3012,12 @@ static void ple_rows(const Model *m, int tok, const int *prev, int *rows) {
  * key = rmsnorm_s(ple_key e), query = rmsnorm_s(stream s), gate_s = sigmoid(signed sqrt(key . query
  * / sqrt(dim))), gated_s = gate_s ple_value e; the streams get gated + silu(a causal depthwise conv
  * over rmsnorm_s(gated), its taps ple_ngram positions apart) */
-static void ple_block(Context *c, const Layer *L, int n) {
+/* the n-gram embedding rows of the n tokens of c->toks (NULL or negative ids: the image token) into
+ * c->pe, their ids into c->pe_ids; the previous ids of the state move on */
+static void ple_gather(Context *c, int n) {
     const Model *m = c->m;
-    const int D = m->dim, hc = m->hc, HD = hc * D, nh = m->ple_n_heads, pd = m->ple_dim, E = nh * pd;
-    const int K = m->ple_conv_k, dil = m->ple_ngram, hist = (K - 1) * dil, np = m->ple_ngram - 1;
-    float *hs = c->conv + c->ple_state;         /* [hist][HD], oldest first */
-    float *pt = hs + (size_t)hist * HD;         /* [np] previous token ids + 1, the latest first */
+    const int nh = m->ple_n_heads, pd = m->ple_dim, E = nh * pd, np = m->ple_ngram - 1;
+    float *pt = c->conv + c->ple_state + (size_t)(m->ple_conv_k - 1) * m->ple_ngram * m->hc * m->dim;
     for (int t = 0; t < n; t++) {
         int prev[4], rows[16];
         for (int s = 0; s < np; s++) prev[s] = (int)pt[s] - 1;
@@ -2970,9 +3025,18 @@ static void ple_block(Context *c, const Layer *L, int n) {
         ple_rows(m, id, prev, rows);
         for (int s = np - 1; s > 0; s--) pt[s] = pt[s - 1];
         pt[0] = (float)id + 1.f;
+        c->pe_ids[t] = id;
         for (int h = 0; h < nh; h++)
             dequant_row(m->ple_table.type, m->ple_table.data + (size_t)rows[h] * m->ple_table.row_bytes, c->pe + (size_t)t * E + h * pd, pd);
     }
+}
+
+static void ple_block(Context *c, const Layer *L, int n) {
+    const Model *m = c->m;
+    const int D = m->dim, hc = m->hc, HD = hc * D, nh = m->ple_n_heads, pd = m->ple_dim, E = nh * pd;
+    const int K = m->ple_conv_k, dil = m->ple_ngram, hist = (K - 1) * dil;
+    float *hs = c->conv + c->ple_state;         /* [hist][HD], oldest first */
+    ple_gather(c, n);
     job_clear(c);   /* the projections are F32 (BF16 in the file) */
     job_add_f(c, &L->ple_key, c->pe, E, n, c->hcg, HD);
     job_add_f(c, &L->ple_value, c->pe, E, n, c->out, D);

@@ -508,7 +508,11 @@ void delta_rec(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
         const float r = rsqrt(reduce2_512(li, float2(li < 128 ? o * o : 0, 0)).x / d + eps);
         if (li < 128) {
             const float z = ldu(C0.z + t * C0.w + 4 * (j * d + li));
+#ifdef GDN_SIGMOID
+            stu(C1.z + t * C0.w + 4 * (j * d + li), o * r * nw / (1 + exp(-z)));     // Qwen4: sigmoid(z)
+#else
             stu(C1.z + t * C0.w + 4 * (j * d + li), o * r * nw * (z / (1 + exp(-z))));
+#endif
         }
     }
     [unroll] for (uint k3 = 0; k3 < 32; k3++) CS.Store(so + 4 * k3 * d, asuint(S[k3]));
@@ -1000,6 +1004,200 @@ void attn_tile(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
         float inv = 1 / trs[row];
         if (C0.z != NONE) inv /= 1 + exp(-ldu(C0.z + 4 * (t2 * nh + h)));
         [unroll] for (uint k3 = 0; k3 < 8; k3++) stu(C0.w + 4 * (t2 * D + h * hd + d0 + k3), acc[k3] * inv);
+    }
+}
+#endif
+
+#ifdef PITHOS_VK
+// ------------------------------------------------------------------ Qwen4 (qwen4exp)
+// hc residual streams of D floats per token, [hc][D] rows (hcr); each block reads their mix.
+
+float sigm(float x) { return 1 / (1 + exp(-x)); }
+
+// The streams get the block output, each with its own weight 2 sigmoid(inject), then the
+// normalized streams: rmsnorm of each times the gammas [hc][D] into xn (floats) and q (Q8_K).
+// mode 0: the streams = the embedding (IN); 1: += w_s out; 2: += w_s (g out + y + ge), out the
+// shared expert, g and y from the CPU in IN, ge the GPU's experts unless NONE; 3: no change.
+// One group per token.
+// C0: D, hcr, out, q   C1: mode, gammas (SW), eps, xn   C2: y (IN), g (IN), ge, inject [hc] per token   C3: hc
+[numthreads(256, 1, 1)]
+void hc_resid(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
+    const uint D = C0.x, t = gid.y, hc = C3.x, HD = hc * D, mode = C1.x;
+    const uint ro = C0.y + 4 * t * HD, oo = C0.z + 4 * t * D, xo = C1.w + 4 * t * HD;
+    const uint qo = C0.w + t * (HD / 256) * Q8_BYTES;
+    const float eps = asfloat(C1.z), g = mode == 2 ? asfloat(IN.Load(C2.y + 4 * t)) : 1;
+    for (uint s = 0; s < hc; s++) {
+        const float w = mode == 1 || mode == 2 ? 2 * sigm(ldu(C2.w + 4 * (t * hc + s))) : 0;
+        float ss = 0;
+        for (uint i = li; i < D; i += 256) {
+            float r;
+            if (mode == 0) r = asfloat(IN.Load(4 * (t * D + i)));
+            else {
+                float o = 0;
+                if (mode == 1) o = ldu(oo + 4 * i);
+                else if (mode == 2) o = g * ldu(oo + 4 * i) + asfloat(IN.Load(C2.x + 4 * (t * D + i))) +
+                                        (C2.z != NONE ? ldu(C2.z + 4 * (t * D + i)) : 0);
+                r = ldu(ro + 4 * (s * D + i)) + w * o;
+            }
+            stu(ro + 4 * (s * D + i), r);
+            ss += r * r;
+        }
+        const float sc = rsqrt(reduce_sum(li, ss) / D + eps);
+        for (uint b0 = 0; b0 < D / 256; b0 += 8) {
+            float v[8];
+            [unroll] for (uint j = 0; j < 8; j++) {
+                const uint i = (b0 + j) * 256 + li;
+                v[j] = b0 + j < D / 256 ? ldu(ro + 4 * (s * D + i)) * sc * ldw(C1.y + 4 * (s * D + i)) : 0;
+                if (b0 + j < D / 256) stu(xo + 4 * (s * D + i), v[j]);
+            }
+            quant_blocks8(li, v, min(8u, D / 256 - b0), qo + (s * (D / 256) + b0) * Q8_BYTES);
+        }
+    }
+}
+
+// The low-rank part of a mixer: lo = silu(down xn / hc) as Q8_K, inject = its last hc rows / hc
+// (unless NONE). One group per token, 256 threads per block of lo.
+// C0: lo rows (lr + hc floats), q, inject out, hc   C1: 1/hc, lr
+[numthreads(256, 1, 1)]
+void hc_lo(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
+    const uint t = gid.y, hc = C0.w, lr = C1.y, row = C0.x + 4 * t * (lr + hc);
+    const float inv = asfloat(C1.x);
+    for (uint b = 0; b < lr / 256; b++) {
+        const float v = ldu(row + 4 * (b * 256 + li)) * inv;
+        quant_block(li, v * sigm(v), C0.y + (t * (lr / 256) + b) * Q8_BYTES);
+    }
+    if (C0.z != NONE && li < hc) stu(C0.z + 4 * (t * hc + li), ldu(row + 4 * (lr + li)) * inv);
+}
+
+// The mix: h = the mean over the streams of xn sigmoid(gate), as floats and as Q8_K.
+// Groups: D / 256, tokens.  C0: xn, gate (hc D floats per token), h, q   C1: D, hc
+[numthreads(256, 1, 1)]
+void hc_mix(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
+    const uint D = C1.x, hc = C1.y, t = gid.y, i = gid.x * 256 + li;
+    float acc = 0;
+    for (uint s = 0; s < hc; s++) {
+        const uint o = 4 * (t * hc * D + s * D + i);
+        acc += ldu(C0.x + o) * sigm(ldu(C0.y + o));
+    }
+    acc /= hc;
+    stu(C0.z + 4 * (t * D + i), acc);
+    quant_block(li, acc, C0.w + (t * (D / 256) + gid.x) * Q8_BYTES);
+}
+
+// The n-gram embedding's gate, per stream s: key = rmsnorm(key_s) wk, query = rmsnorm(stream s) wq,
+// gate = sigmoid(signed sqrt(key . query / sqrt(D))); gated_s = gate value into G, and the conv
+// input rmsnorm(gated_s) wc into X. One group per token.
+// C0: D, key (hc D rows), hcr, value (D rows)   C1: wk, wq, wc (SW), eps   C2: G, X (hc D rows), hc
+[numthreads(256, 1, 1)]
+void ple_gate(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
+    const uint D = C0.x, t = gid.y, hc = C2.z, HD = hc * D;
+    const float eps = asfloat(C1.w);
+    for (uint s = 0; s < hc; s++) {
+        const uint ko = C0.y + 4 * (t * HD + s * D), ro = C0.z + 4 * (t * HD + s * D);
+        float sk = 0, sq = 0;
+        for (uint i = li; i < D; i += 256) {
+            const float k = ldu(ko + 4 * i), r = ldu(ro + 4 * i);
+            sk += k * k;
+            sq += r * r;
+        }
+        const float nk = rsqrt(reduce_sum(li, sk) / D + eps), nq = rsqrt(reduce_sum(li, sq) / D + eps);
+        float dt = 0;
+        for (uint i2 = li; i2 < D; i2 += 256)
+            dt += ldu(ko + 4 * i2) * nk * ldw(C1.x + 4 * (s * D + i2)) * ldu(ro + 4 * i2) * nq * ldw(C1.y + 4 * (s * D + i2));
+        const float sc = reduce_sum(li, dt) / sqrt((float)D);
+        const float mag = sqrt(max(abs(sc), 1e-6)), gate = sigm(sc > 0 ? mag : sc < 0 ? -mag : 0);
+        float sg = 0;
+        for (uint i3 = li; i3 < D; i3 += 256) {
+            const float v = gate * ldu(C0.w + 4 * (t * D + i3));
+            stu(C2.x + 4 * (t * HD + s * D + i3), v);
+            sg += v * v;
+        }
+        const float ng = rsqrt(reduce_sum(li, sg) / D + eps);
+        for (uint i4 = li; i4 < D; i4 += 256)
+            stu(C2.y + 4 * (t * HD + s * D + i4), ldu(C2.x + 4 * (t * HD + s * D + i4)) * ng * ldw(C1.z + 4 * (s * D + i4)));
+    }
+}
+
+// The n-gram embedding's causal depthwise conv, taps dil positions apart, for the n tokens in order:
+// the streams += gated + silu(conv); the state keeps the last (K - 1) dil inputs (oldest first),
+// then the previous token ids + 1 (the latest first), which group 0 updates from IN.
+// Groups: 256 channels.  C0: channels (hc D), X, G, hcr (rows of channels floats)
+// C1: n, conv weights [channels][K] (SW), state (CS), K   C2: dil, token ids (IN), previous ids kept
+[numthreads(256, 1, 1)]
+void ple_conv(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
+    const uint nc = C0.x, ch = gid.x * 256 + li, n = C1.x, K = C1.w, dil = C2.x, hist = (K - 1) * dil, so = C1.z;
+    if (ch < nc) {
+        float h[32];
+        [unroll] for (uint j = 0; j < 32; j++) h[j] = j < hist ? asfloat(CS.Load(so + 4 * (j * nc + ch))) : 0;
+        const uint w = C1.y + 4 * ch * K;
+        for (uint t = 0; t < n; t++) {
+            const float x = ldu(C0.y + 4 * (t * nc + ch));
+            float acc = ldw(w + 4 * (K - 1)) * x;
+            [unroll] for (uint k = 0; k < 8; k++) if (k + 1 < K) acc += ldw(w + 4 * k) * h[k * dil];
+            const uint ro = C0.w + 4 * (t * nc + ch);
+            stu(ro, ldu(ro) + ldu(C0.z + 4 * (t * nc + ch)) + acc * sigm(acc));
+            [unroll] for (uint m = 0; m < 31; m++) if (m + 1 < hist) h[m] = h[m + 1];
+            [unroll] for (uint e = 0; e < 32; e++) if (e + 1 == hist) h[e] = x;
+        }
+        [unroll] for (uint j2 = 0; j2 < 32; j2++) if (j2 < hist) CS.Store(so + 4 * (j2 * nc + ch), asuint(h[j2]));
+    }
+    if (gid.x == 0 && li == 0) {
+        const uint po = so + 4 * hist * nc, np = C2.z;
+        for (uint t2 = 0; t2 < n; t2++) {
+            for (uint s = np - 1; s > 0; s--) CS.Store(po + 4 * s, CS.Load(po + 4 * (s - 1)));
+            CS.Store(po, asuint((float)IN.Load(C2.y + 4 * t2) + 1));
+        }
+    }
+}
+#endif
+
+#ifdef PITHOS_VK
+groupshared uint gpos[256];
+
+// qattn over a list of positions per token (Qwen4's sparse attention, chosen by the CPU): in IN at
+// C2.z, C2.w uints per token, the count then the positions. Otherwise as qattn.
+[numthreads(256, 1, 1)]
+void qattn_list(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
+    const uint hd = C0.x, half = hd / 2, h = gid.x, t = gid.y, kh = h / C2.y, kvd = C1.z, qd = C1.w;
+    const uint lo = C2.z + 4 * t * C2.w, npos = IN.Load(lo);
+    const uint kb = C1.x + 2 * kh * hd, vb = C1.y + 2 * kh * hd;
+    const float scale = asfloat(C3.x);
+    for (uint i = li; i < hd; i += 256) hs[i] = ldu(C0.y + 4 * (t * qd + h * hd + i));
+    GroupMemoryBarrierWithGroupSync();
+    const uint slices = 256 / half, p = li % half, sl = li / half;
+    float mx = -1e30, sum = 0;
+    float2 acc = 0;
+    for (uint base = 0; base < npos; base += 256) {
+        const uint j = IN.Load(lo + 4 * (1 + min(base + li, npos - 1)));
+        gpos[li] = j;
+        const uint ko = kb + 2 * j * kvd;
+        float dd = 0;
+        for (uint q = 0; q < half; q++) {
+            const uint w = KV.Load(ko + 4 * q);
+            dd += f16tof32(w) * hs[2 * q] + f16tof32(w >> 16) * hs[2 * q + 1];
+        }
+        const float s = base + li < npos ? dd * scale : -1e30;
+        const float m2 = max(mx, reduce_max(li, s)), corr = exp(mx - m2);
+        const float e = base + li < npos ? exp(s - m2) : 0;
+        gp[li] = e;
+        sum = sum * corr + reduce_sum(li, e);
+        acc *= corr;
+        const uint cnt = min(256u, npos - base);
+        for (uint jv = sl; jv < cnt; jv += slices) {
+            const uint w2 = KV.Load(vb + 2 * gpos[jv] * kvd + 4 * p);
+            acc += gp[jv] * float2(f16tof32(w2), f16tof32(w2 >> 16));
+        }
+        mx = m2;
+        GroupMemoryBarrierWithGroupSync();
+    }
+    g2[li] = acc;
+    GroupMemoryBarrierWithGroupSync();
+    if (sl == 0) {
+        for (uint s2 = 1; s2 < slices; s2++) acc += g2[s2 * half + p];
+        const float inv = 1 / sum;
+        const uint oo = 4 * (t * qd + h * hd + 2 * p);
+        stu(C0.w + oo, acc.x * inv * ldu(C0.z + oo));
+        stu(C0.w + oo + 4, acc.y * inv * ldu(C0.z + oo + 4));
     }
 }
 #endif

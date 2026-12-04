@@ -71,6 +71,17 @@ int  vk_dense_decide(Vulkan *v, const float *x, int n, const float *rope_cs, con
  * s [n]. Set it before vk_dense_forward. */
 typedef void (*VkMoeFn)(void *arg, int layer, const float *h, const float *lg, const float *pred, int n, float *y, float *s);
 void vk_dense_set_moe(Vulkan *v, VkMoeFn fn, void *arg);
+/* Qwen4: the next vk_dense_forward's n-gram embedding rows [n][ple_n_heads * ple_dim] and token
+ * ids [n] (the CPU gathers the rows from the table on disk); the caller keeps them alive. */
+void vk_q4_set_ple(Vulkan *v, const float *rows, const int *tokens);
+/* Qwen4, inside the moe callback of an attention layer: that layer's input rows [n][dim] (the
+ * CPU computes the sparse attention indexer's keys from them), else NULL */
+const float *vk_q4_attn_in(const Vulkan *v, int layer);
+/* Qwen4's sparse attention past the indexer's budget: at each attention layer the pass stops and
+ * fn gets its input rows h [n][dim]; it writes per token, stride uints apart, the count of the
+ * positions to attend to, then the positions. */
+typedef void (*VkSelFn)(void *arg, int layer, const float *h, int n, uint32_t *lists, int stride);
+void vk_q4_set_sel(Vulkan *v, VkSelFn fn, void *arg);
 /* ---- the most used routed experts in VRAM (a discrete GPU, with the qwen35moe pass): inside fn,
  * when vk_moe_ready(n) says that n assignments (at most VK_MOE_MAX) can run on the GPU now,
  * vk_moe_begin starts the resident ones (expert a_expert[i] on token a_tok[i] of fn's rows,

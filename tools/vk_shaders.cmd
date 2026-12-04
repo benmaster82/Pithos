@@ -51,11 +51,15 @@ for %%e in (mm_q4_K mm_q6_K mm_q8_0 mv_q4_K mv_q6_K mv_q8_0) do (
     type %TEMP%\pithos_vk_%%e.h >> %OUT%
     del %TEMP%\pithos_vk_%%e.h
 )
-for %%e in (resid_norm quant silu_quant shortconv attn_prep attention conv_chunk conv_state attn_chunk moe_resid delta_conv delta_rec qattn_prep qattn router moe_combine ik_mix ik_norm ik_ctl ik_add ik_conv ik_prep ik_attn ik_situ attn_tile) do (
+for %%e in (resid_norm quant silu_quant shortconv attn_prep attention conv_chunk conv_state attn_chunk moe_resid delta_conv delta_rec qattn_prep qattn router moe_combine ik_mix ik_norm ik_ctl ik_add ik_conv ik_prep ik_attn ik_situ attn_tile hc_resid hc_lo hc_mix ple_gate ple_conv qattn_list) do (
     "%DXC%" %OPT% -E %%e -Vn g_vk_%%e -Fh %TEMP%\pithos_vk_%%e.h src\kernels_dx_token.hlsl >nul || goto fail
     type %TEMP%\pithos_vk_%%e.h >> %OUT%
     del %TEMP%\pithos_vk_%%e.h
 )
+rem Qwen4's DeltaNet: the output gate a sigmoid
+"%DXC%" %OPT% -D GDN_SIGMOID -E delta_rec -Vn g_vk_delta_rec_sig -Fh %TEMP%\pithos_vk_delta_rec_sig.h src\kernels_dx_token.hlsl >nul || goto fail
+type %TEMP%\pithos_vk_delta_rec_sig.h >> %OUT%
+del %TEMP%\pithos_vk_delta_rec_sig.h
 echo [vk] ok: %OUT%
 exit /b 0
 :fail

@@ -56,6 +56,9 @@ void vk_dense_kv(Vulkan *v, uint16_t *kc, uint16_t *vc, int r0, int r1, int to_g
 }
 void vk_dense_conv(Vulkan *v, float *conv, int to_gpu) { (void)v; (void)conv; (void)to_gpu; }
 void vk_dense_set_moe(Vulkan *v, VkMoeFn fn, void *arg) { (void)v; (void)fn; (void)arg; }
+void vk_q4_set_ple(Vulkan *v, const float *rows, const int *tokens) { (void)v; (void)rows; (void)tokens; }
+void vk_q4_set_sel(Vulkan *v, VkSelFn fn, void *arg) { (void)v; (void)fn; (void)arg; }
+const float *vk_q4_attn_in(const Vulkan *v, int layer) { (void)v; (void)layer; return NULL; }
 int vk_experts_on(const Vulkan *v) { (void)v; return 0; }
 int vk_expert_resident(const Vulkan *v, int layer, int expert) { (void)v; (void)layer; (void)expert; return 0; }
 int vk_moe_ready(const Vulkan *v, int n) { (void)v; (void)n; return 0; }
@@ -425,7 +428,8 @@ enum { K_Q4_K, K_Q6_K, K_Q8_0, N_KERNELS };
 #define K_Q2 (N_KERNELS + 2)   /* and for Q2_0 ones (pso_q2x) */
 enum { T_RESID, T_QUANT, T_SILU, T_CONV, T_PREP, T_ATTN, T_CONV_CHUNK, T_CONV_STATE, T_ATTN_CHUNK,
        T_MOE_RESID, T_DCONV, T_DREC, T_QPREP, T_QATTN, T_ROUTER, T_COMBINE,
-       T_IK_MIX, T_IK_NORM, T_IK_CTL, T_IK_ADD, T_IK_CONV, T_IK_PREP, T_IK_ATTN, T_IK_SITU, T_ATTN_TILE, N_TOKEN_KERNELS };   /* kernels_dx_token.hlsl */
+       T_IK_MIX, T_IK_NORM, T_IK_CTL, T_IK_ADD, T_IK_CONV, T_IK_PREP, T_IK_ATTN, T_IK_SITU, T_ATTN_TILE,
+       T_HC_RESID, T_HC_LO, T_HC_MIX, T_PLE_GATE, T_PLE_CONV, T_DREC_SIG, T_QATTN_LIST, N_TOKEN_KERNELS };   /* kernels_dx_token.hlsl */
 enum { B_U0 = 0, B_U1 = 1, B_U2 = 2, B_T0 = 8, B_T1 = 9, B_CONST = 16 };   /* descriptor bindings */
 
 typedef struct {
@@ -439,7 +443,7 @@ typedef struct {
 
 typedef struct {
     const uint8_t *host;
-    uint32_t requant;               /* the file's type when it goes up converted to Q8_0, else 0 */
+    uint32_t requant;               /* the file's type when it goes up converted to Q8_0 (| REQUANT_ANY), else 0 */
     int kernel, rows, K;
     size_t row_bytes, gpu_row;      /* bytes per row in the file / on the GPU */
     int nparts, part_rows;          /* rows [p * part_rows, ...) in part[p]; nparts 0: not on the GPU */
@@ -797,6 +801,10 @@ static int create_pipelines(Vulkan *v) {
         {g_vk_ik_conv, sizeof(g_vk_ik_conv), "ik_conv"}, {g_vk_ik_prep, sizeof(g_vk_ik_prep), "ik_prep"},
         {g_vk_ik_attn, sizeof(g_vk_ik_attn), "ik_attn"}, {g_vk_ik_situ, sizeof(g_vk_ik_situ), "ik_situ"},
         {g_vk_attn_tile, sizeof(g_vk_attn_tile), "attn_tile"},
+        {g_vk_hc_resid, sizeof(g_vk_hc_resid), "hc_resid"}, {g_vk_hc_lo, sizeof(g_vk_hc_lo), "hc_lo"},
+        {g_vk_hc_mix, sizeof(g_vk_hc_mix), "hc_mix"}, {g_vk_ple_gate, sizeof(g_vk_ple_gate), "ple_gate"},
+        {g_vk_ple_conv, sizeof(g_vk_ple_conv), "ple_conv"}, {g_vk_delta_rec_sig, sizeof(g_vk_delta_rec_sig), "delta_rec"},
+        {g_vk_qattn_list, sizeof(g_vk_qattn_list), "qattn_list"},
         {g_vk_mvx_q4_K, sizeof(g_vk_mvx_q4_K), "mv_q4_K"}, {g_vk_mvx_q6_K, sizeof(g_vk_mvx_q6_K), "mv_q6_K"},
         {g_vk_mvx_q8_0, sizeof(g_vk_mvx_q8_0), "mv_q8_0"},
         {g_vk_mvx_nvfp4, sizeof(g_vk_mvx_nvfp4), "mv_nvfp4"}, {g_vk_mvx_iq, sizeof(g_vk_mvx_iq), "mv_iq"},
@@ -859,13 +867,14 @@ static int vmat_init(VMat *x, const Mat *w, const uint8_t *host) {
 }
 
 /* any other type the CPU reads, as Q8_0 rows converted on the way up (Inkling's Q5_K dense weights) */
+#define REQUANT_ANY 0x10000u   /* set in requant, so that F32 (type 0) reads as a conversion too */
+
 static int vmat_init_requant(VMat *x, const Mat *w, const uint8_t *host) {
-    if (!host || w->type == GGML_F32 || w->type == GGML_F16 || w->type == GGML_NVFP4 || !type_supported(w->type) ||
-        w->cols % QK_K)
+    if (!host || w->type == GGML_F16 || w->type == GGML_NVFP4 || !type_supported(w->type) || w->cols % QK_K)
         return 0;
     memset(x, 0, sizeof(*x));
     x->host = host;
-    x->requant = w->type;
+    x->requant = w->type | REQUANT_ANY;
     x->kernel = K_Q8_0;
     x->rows = w->rows;
     x->K = w->cols;
@@ -986,7 +995,7 @@ static void pack_rows(const VMat *x, int r0, int r1, uint8_t *dst) {
         int8_t *qs = (int8_t *)malloc((size_t)x->K);
         f16_t *d = (f16_t *)malloc(sizeof(f16_t) * (size_t)(x->K / QK8_0));
         for (int r = r0; r < r1; r++) {
-            KS.row_to_q8_0(x->requant, x->host + (size_t)r * x->row_bytes, x->K, qs, d);
+            KS.row_to_q8_0(x->requant & ~REQUANT_ANY, x->host + (size_t)r * x->row_bytes, x->K, qs, d);
             for (int i = 0; i < x->K / QK_K; i++, dst += Q80_GPU_BYTES) {
                 memcpy(dst, qs + i * QK_K, QK_K);
                 memcpy(dst + QK_K, d + i * (QK_K / QK8_0), 2 * (QK_K / QK8_0));
@@ -1175,7 +1184,7 @@ Vulkan *vk_create(const Model *m, int device, char *info, int infolen) {
         const Mat *ws[] = {&L->in_proj, &L->out_proj, &L->wq, &L->wk, &L->wv, &L->wo, &L->attn_gate,
                            &L->w_gate, &L->w_up, &L->w_down, &L->ssm_qkv, &L->ssm_z, &L->ssm_alpha,
                            &L->ssm_beta, &L->ssm_out, &L->sh_gate, &L->sh_up, &L->sh_down, &L->ik_rel, &L->ik_gate,
-                           &L->hc_attn_di, &L->hc_attn_up, &L->hc_ffn_di, &L->hc_ffn_up};
+                           &L->hc_attn_di, &L->hc_attn_up, &L->hc_ffn_di, &L->hc_ffn_up, &L->ple_key, &L->ple_value};
         for (size_t i = 0; i < sizeof(ws) / sizeof(ws[0]); i++) add_mat(v, ws[i], &cap, m->ik || m->hc);
     }
     add_mat(v, &m->output, &cap, m->ik || m->hc);
@@ -1455,6 +1464,10 @@ typedef struct {
     uint32_t ssm_conv, ssm_a, ssm_dt, ssm_norm, state;
     uint32_t router;                /* the router [n_expert][dim], then the shared expert's gate input, in sw */
     const VMat *ssm_qkv, *ssm_z, *ssm_alpha, *ssm_beta, *ssm_out, *sh_gate, *sh_up, *sh_down;
+    /* Qwen4: the hyper-connection gammas (sw) and mixers, the n-gram embedding's projections,
+     * norms and conv taps (its layer only) */
+    uint32_t hc_an, hc_fn, ple_nk, ple_nq, ple_nc, ple_cw;
+    const VMat *hc_adi, *hc_aup, *hc_fdi, *hc_fup, *ple_key, *ple_value;
 } VLayer;
 
 typedef struct VDense {
@@ -1483,6 +1496,22 @@ typedef struct VDense {
     int cur_t0, cur_n, cur_split;   /* the rows of the running moe callback, and whether the pass is split */
     struct VExp *xp;                /* the experts in VRAM, or NULL */
     struct IkV *ik;                 /* Inkling 2 (ik_forward), or NULL */
+    /* Qwen4 (q4_forward): hc residual streams; the output mixer; the n-gram embedding's layer,
+     * row width, conv taps and spacing, previous ids kept; scratch: streams, normalized streams and
+     * their Q8_K, [down | inject] rows, the low-rank Q8_K, the mixer gate, inject weights of the
+     * token mixer and of the FFN, the n-gram key, gated values, rows and their Q8_K; in IN the
+     * rows and the token ids; in hrb an attention layer's input (ah_layer) */
+    int q4, hc, lr, ple_layer, pe_w, ple_k, ple_dil, ple_np, ah_layer;
+    uint32_t head_norm;
+    const VMat *head_down, *head_up;
+    size_t o_hcr, o_hcx, o_q4, o_lo, o_loq, o_hg, o_inja, o_injf, o_pk, o_pg, o_pe, o_peq;
+    size_t in_pe, in_tok, hb_ah, ple_state;
+    const float *pe_rows;
+    const int *pe_tok;
+    VkSelFn sel;                    /* the CPU's choice of positions for the sparse attention, or NULL */
+    void *sel_arg;
+    size_t in_sel;                  /* in IN: per token the count, then the positions (sel_stride uints) */
+    int sel_stride;
 } VDense;
 
 static void xp_free(Vulkan *v);
@@ -1521,11 +1550,13 @@ static size_t carve(size_t *top, size_t bytes) {
 }
 
 static int hybrid_init(Vulkan *v, const Model *m, int n_ctx, int n_batch, char *info, int infolen);
+static int q4_init(Vulkan *v, const Model *m, int n_ctx, int n_batch, char *info, int infolen);
 static int ik_init(Vulkan *v, const Model *m, int n_ctx, int n_batch, char *info, int infolen);
 
 int vk_dense_init(Vulkan *v, const Model *m, int n_ctx, int n_batch, char *info, int infolen) {
     info[0] = 0;
     if (!v || v->broken) return 0;
+    if (m->hc) return q4_init(v, m, n_ctx, n_batch, info, infolen);
     if (m->n_delta) return hybrid_init(v, m, n_ctx, n_batch, info, infolen);
     if (m->ik) return ik_init(v, m, n_ctx, n_batch, info, infolen);
     const int D = m->dim, hd = m->head_dim;
@@ -2013,7 +2044,7 @@ static void hybrid_moe(Vulkan *v, int l, int t0, int n) {
     VDense *t = v->dense;
     const size_t D = (size_t)t->D, E1 = (size_t)t->E + 1;
     const float *hb = (const float *)t->hrb.map;
-    const int pred = n == 1 && l + 1 < t->m->n_layer;
+    const int pred = n == 1 && l + 1 < t->m->n_layer && !t->q4;
     t->cur_t0 = t0;
     t->cur_n = n;
     t->moe(t->moe_arg, l, hb + (size_t)t0 * D, hb + t->hb_rl / 4 + (size_t)t0 * E1, pred ? hb + t->hb_pl / 4 : NULL, n,
@@ -2066,6 +2097,431 @@ static int hybrid_forward(Vulkan *v, const float *x, int n, const float *rope_cs
     ok = finish_pass(v, ok, n, logits, x_last);
     v->ln = &v->lanes[1];
     if (!wait_gpu(v)) ok = 0;   /* it ran before the pass's end: only its fence is left */
+    v->ln = &v->lanes[0];
+    return ok;
+}
+
+/* ------------------------------------------------------------------ Qwen4
+ *
+ * qwen4exp, as hybrid_forward: every layer on the GPU but its routed experts, which the CPU
+ * computes at a stop after the router (the same moe callback). The residual is hc streams; before
+ * each block a hyper-connection mixer gives the block's input (hc_resid, two matmuls, hc_lo,
+ * hc_mix), after it the streams take its output with their own weights. The n-gram embedding's
+ * rows come from the CPU in IN (vk_q4_set_ple). The state buffer is the CPU's conv array (the
+ * DeltaNet state, then the n-gram conv's), so vk_dense_conv copies it as it is. The sparse
+ * attention past the indexer's budget is not here: the CPU takes those passes (model.c), and
+ * the indexer's keys come from the attention layers' inputs read back (vk_q4_attn_in). */
+
+static int q4_init(Vulkan *v, const Model *m, int n_ctx, int n_batch, char *info, int infolen) {
+    const int D = m->dim, hd = m->head_dim, d = m->ssm_d, HD = m->hc * D;
+    const VMat *output = find_mat(v, m->output.data), *hdown = find_mat(v, m->hc_head_down.data);
+    const VMat *hup = find_mat(v, m->hc_head_up.data);
+    const int hist = (m->ple_conv_k - 1) * m->ple_ngram;
+    int ok = D % QK_K == 0 && d == 128 && hd % 2 == 0 && hd <= 512 && m->n_rot <= hd && m->q_gate && m->ssm_conv_k >= 2 &&
+             m->ssm_conv_k <= 8 && m->ff_shexp % QK_K == 0 && (m->n_head * hd) % QK_K == 0 && output && output->nparts &&
+             hdown && hdown->nparts && hup && hup->nparts && m->hc_lr % QK_K == 0 && m->hc <= 8 && hist <= 32 &&
+             m->ple_conv_k <= 9 && (m->ple_n_heads * m->ple_dim) % QK_K == 0 &&
+             v->props.limits.maxComputeWorkGroupInvocations >= 512 && v->props.limits.maxComputeWorkGroupSize[0] >= 512;
+    for (int l = 0; l < m->n_layer && ok; l++) {
+        const Layer *L = &m->layers[l];
+        ok = L->is_moe && L->sh_up.data && L->sh_inp && L->router.type == GGML_F32 && (L->is_delta || L->is_attn);
+    }
+    if (!ok) {
+        snprintf(info, (size_t)infolen, "this model needs the CPU for part of each token");
+        return 0;
+    }
+    VDense *t = (VDense *)calloc(1, sizeof(VDense));
+    t->m = m;
+    t->hybrid = t->q4 = 1;
+    t->n_ctx = n_ctx;
+    t->B = n_batch < 1 ? 1 : n_batch;
+    t->D = D;
+    t->hd = hd;
+    t->nh = m->n_head;
+    t->nkv = m->n_kv_head;
+    t->kvd = m->n_kv_head * hd;
+    t->qd = m->n_head * hd;
+    t->kh = m->ssm_kh;
+    t->vh = m->ssm_vh;
+    t->vd = m->ssm_vh * d;
+    t->qkvw = 2 * m->ssm_kh * d + t->vd;
+    t->kconv = m->ssm_conv_k;
+    t->n_rot = m->n_rot;
+    t->Fs = m->ff_shexp;
+    t->E = m->n_expert;
+    t->n_attn = m->n_attn;
+    t->output = output;
+    t->hc = m->hc;
+    t->lr = m->hc_lr;
+    t->ple_layer = m->ple_layer;
+    t->pe_w = m->ple_n_heads * m->ple_dim;
+    t->ple_k = m->ple_conv_k;
+    t->ple_dil = m->ple_ngram;
+    t->ple_np = m->ple_ngram - 1;
+    t->ah_layer = -1;
+    t->sel_stride = m->qsa_kpool ? 1 + m->qsa_topk + m->qsa_kpool : 0;
+    t->head_down = hdown;
+    t->head_up = hup;
+    t->layers = (VLayer *)calloc((size_t)m->n_layer, sizeof(VLayer));
+    v->dense = t;
+    const size_t layer_state = (size_t)(t->kconv - 1) * (size_t)t->qkvw + (size_t)t->vd * (size_t)d;   /* floats */
+    t->ple_state = (size_t)m->n_delta * layer_state * 4;
+    t->cs_bytes = t->ple_state + ((size_t)hist * HD + (size_t)t->ple_np) * 4;
+
+    float *sw = NULL;
+    size_t len = 0, cap = 0;
+    for (int l = 0; l < m->n_layer && ok; l++) {
+        const Layer *L = &m->layers[l];
+        VLayer *X = &t->layers[l];
+        X->hc_an = add_vec(&sw, &len, &cap, L->hc_attn_norm, (size_t)HD);
+        X->hc_fn = add_vec(&sw, &len, &cap, L->hc_ffn_norm, (size_t)HD);
+        X->hc_adi = find_mat(v, L->hc_attn_di.data);
+        X->hc_aup = find_mat(v, L->hc_attn_up.data);
+        X->hc_fdi = find_mat(v, L->hc_ffn_di.data);
+        X->hc_fup = find_mat(v, L->hc_ffn_up.data);
+        ok = X->hc_adi && X->hc_aup && X->hc_fdi && X->hc_fup;
+        if (l == m->ple_layer) {
+            X->ple_nk = add_vec(&sw, &len, &cap, L->ple_norm_key, (size_t)HD);
+            X->ple_nq = add_vec(&sw, &len, &cap, L->ple_norm_query, (size_t)HD);
+            X->ple_nc = add_vec(&sw, &len, &cap, L->ple_norm_conv, (size_t)HD);
+            X->ple_cw = add_vec(&sw, &len, &cap, L->ple_conv, (size_t)HD * m->ple_conv_k);
+            X->ple_key = find_mat(v, L->ple_key.data);
+            X->ple_value = find_mat(v, L->ple_value.data);
+            ok = ok && X->ple_key && X->ple_value;
+        }
+        if (L->is_attn) {
+            X->q_norm = add_vec(&sw, &len, &cap, L->q_norm, (size_t)hd);
+            X->k_norm = add_vec(&sw, &len, &cap, L->k_norm, (size_t)hd);
+            X->wq = find_mat(v, L->wq.data);
+            X->wk = find_mat(v, L->wk.data);
+            X->wv = find_mat(v, L->wv.data);
+            X->wo = find_mat(v, L->wo.data);
+            ok = ok && X->wq && X->wk && X->wv && X->wo && L->q_norm && L->k_norm && X->wq->rows == 2 * t->qd;
+        } else {
+            X->ssm_conv = add_vec(&sw, &len, &cap, L->ssm_conv, (size_t)t->qkvw * (size_t)t->kconv);
+            X->ssm_a = add_vec(&sw, &len, &cap, L->ssm_a, (size_t)t->vh);
+            X->ssm_dt = add_vec(&sw, &len, &cap, L->ssm_dt, (size_t)t->vh);
+            X->ssm_norm = add_vec(&sw, &len, &cap, L->ssm_norm, (size_t)d);
+            X->state = (uint32_t)((size_t)L->delta_idx * layer_state * 4);
+            X->ssm_qkv = find_mat(v, L->ssm_qkv.data);
+            X->ssm_z = find_mat(v, L->ssm_z.data);
+            X->ssm_alpha = find_mat(v, L->ssm_alpha.data);
+            X->ssm_beta = find_mat(v, L->ssm_beta.data);
+            X->ssm_out = find_mat(v, L->ssm_out.data);
+            ok = ok && X->ssm_qkv && X->ssm_z && X->ssm_alpha && X->ssm_beta && X->ssm_out;
+        }
+        {   /* the router's rows and the gate input as one f32 matrix */
+            float *r = (float *)malloc(sizeof(float) * (size_t)(t->E + 1) * D);
+            memcpy(r, L->router.data, sizeof(float) * (size_t)t->E * D);
+            memcpy(r + (size_t)t->E * D, L->sh_inp, sizeof(float) * (size_t)D);
+            X->router = add_vec(&sw, &len, &cap, r, (size_t)(t->E + 1) * D);
+            free(r);
+        }
+        X->sh_gate = find_mat(v, L->sh_gate.data);
+        X->sh_up = find_mat(v, L->sh_up.data);
+        X->sh_down = find_mat(v, L->sh_down.data);
+        ok = ok && X->sh_gate && X->sh_up && X->sh_down;
+        const VMat *ms[] = {X->wq, X->wk, X->wv, X->wo, X->ssm_qkv, X->ssm_z, X->ssm_alpha, X->ssm_beta, X->ssm_out,
+                            X->sh_gate, X->sh_up, X->sh_down, X->hc_adi, X->hc_aup, X->hc_fdi, X->hc_fup, X->ple_key, X->ple_value};
+        for (size_t i = 0; i < sizeof(ms) / sizeof(ms[0]) && ok; i++) ok = !ms[i] || ms[i]->nparts;
+    }
+    t->head_norm = add_vec(&sw, &len, &cap, m->hc_head_norm, (size_t)HD);
+    if (!ok) {
+        free(sw);
+        dense_free(v);
+        snprintf(info, (size_t)infolen, "some weights of this model are not on the GPU");
+        return 0;
+    }
+
+    size_t top = 0;
+    const size_t B = (size_t)t->B, qd = (size_t)t->qd, wide = qd > (size_t)t->vd ? qd : (size_t)t->vd;
+    t->o_x = carve(&top, B * D * 4);
+    t->o_out = carve(&top, B * D * 4);
+    t->o_h = carve(&top, B * D * 4);
+    t->o_sh = carve(&top, B * D * 4);
+    t->o_hq = carve(&top, B * (D / QK_K) * Q8_BYTES);
+    t->o_big = carve(&top, B * (size_t)t->qkvw * 4);
+    t->o_z = carve(&top, B * (size_t)t->vd * 4);
+    t->o_al = carve(&top, B * (size_t)t->vh * 4);
+    t->o_be = carve(&top, B * (size_t)t->vh * 4);
+    t->o_tmp = carve(&top, B * wide * 4);
+    t->o_q2 = carve(&top, B * (wide / QK_K) * Q8_BYTES);
+    t->o_qg = carve(&top, B * 2 * qd * 4);
+    t->o_kv = carve(&top, B * 2 * (size_t)t->kvd * 4);
+    t->o_q = carve(&top, B * qd * 4);
+    t->o_g = carve(&top, B * qd * 4);
+    t->o_fg = carve(&top, B * (size_t)t->Fs * 4);
+    t->o_fu = carve(&top, B * (size_t)t->Fs * 4);
+    t->o_fq = carve(&top, B * (size_t)(t->Fs / QK_K) * Q8_BYTES);
+    t->o_rl = carve(&top, B * (size_t)(t->E + 1) * 4);
+    t->o_hcr = carve(&top, B * (size_t)HD * 4);
+    t->o_hcx = carve(&top, B * (size_t)HD * 4);
+    t->o_q4 = carve(&top, B * (size_t)(HD / QK_K) * Q8_BYTES);
+    t->o_lo = carve(&top, B * (size_t)(t->lr + t->hc) * 4);
+    t->o_loq = carve(&top, B * (size_t)(t->lr / QK_K) * Q8_BYTES);
+    t->o_hg = carve(&top, B * (size_t)HD * 4);
+    t->o_inja = carve(&top, B * (size_t)t->hc * 4);
+    t->o_injf = carve(&top, B * (size_t)t->hc * 4);
+    t->o_pk = carve(&top, B * (size_t)HD * 4);
+    t->o_pg = carve(&top, B * (size_t)HD * 4);
+    t->o_pe = carve(&top, B * (size_t)t->pe_w * 4);
+    t->o_peq = carve(&top, B * (size_t)(t->pe_w / QK_K) * Q8_BYTES);
+    {   /* the GPU's experts (none for now: the slots stay for xp code paths) */
+        const size_t A = XP_ROWS, F = (size_t)m->ff_exp;
+        t->xo_xg = carve(&top, A * (D / QK_K) * Q8_BYTES);
+        t->xo_eg = carve(&top, A * F * 4);
+        t->xo_eu = carve(&top, A * F * 4);
+        t->xo_eq = carve(&top, A * (F / QK_K) * Q8_BYTES);
+        t->xo_eo = carve(&top, A * (size_t)D * 4);
+        t->o_ge = carve(&top, B * (size_t)D * 4);
+    }
+    t->o_pl = carve(&top, (size_t)t->E * 4);
+    t->o_logits = carve(&top, (size_t)m->n_vocab * 4);
+    t->o_last = carve(&top, (size_t)(D / QK_K) * Q8_BYTES);
+    t->kv_half = (size_t)t->n_attn * (size_t)n_ctx * (size_t)t->kvd * 2;
+    const size_t kv_bytes = t->kv_half ? 2 * t->kv_half : 256, max_buf = v->props.limits.maxStorageBufferRange;
+    const VkDeviceSize align = v->props.limits.minStorageBufferOffsetAlignment;
+    if (kv_bytes > max_buf || top > max_buf || t->cs_bytes > max_buf || len * 4 > max_buf || (4 * (VkDeviceSize)t->kvd) % align) {
+        dense_free(v);
+        free(sw);
+        snprintf(info, (size_t)infolen, "a %d-token KV cache (%.0f MB) exceeds the %u MB buffer limit: lower -c", n_ctx,
+                 kv_bytes / 1048576.0, (unsigned)(max_buf >> 20));
+        return 0;
+    }
+    ok = vbuf_create(v, &t->scratch, top, HOST_NONE) && vbuf_create(v, &t->kv, kv_bytes, HOST_NONE) &&
+         vbuf_create(v, &t->cs, t->cs_bytes, HOST_NONE) && vbuf_create(v, &t->sw, len * 4, HOST_NONE) &&
+         vbuf_create(v, &t->in, B * (size_t)(2 * D + hd + 1 + t->pe_w + 1 + t->sel_stride) * 4 +
+                     B * (size_t)m->n_expert_used * 8 + 1024, HOST_UPLOAD) &&
+         vbuf_create(v, &t->lrb, (size_t)(m->n_vocab + D) * 4, HOST_READBACK) &&
+         vbuf_create(v, &t->hrb, (2 * B * D + B * (t->E + 1) + t->E) * 4 + 512, HOST_READBACK) && vbuf_reserve(v, &v->up, len * 4, HOST_UPLOAD);
+    if (ok) {
+        memcpy(v->up.map, sw, len * 4);
+        copy(v, &t->sw, 0, &v->up, 0, len * 4);
+        ok = submit(v);
+    }
+    free(sw);
+    if (!ok) {
+        dense_free(v);
+        snprintf(info, (size_t)infolen, "not enough GPU memory for a %d-token context and %d-token batches", n_ctx, t->B);
+        return 0;
+    }
+    snprintf(info, (size_t)infolen, "every layer on the GPU, the routed experts on the CPU, %.0f MB of KV cache, "
+             "%.0f MB of state, %.0f MB of activations", 2.0 * t->kv_half / 1048576.0, t->cs_bytes / 1048576.0,
+             top / 1048576.0);
+    return 1;
+}
+
+void vk_q4_set_sel(Vulkan *v, VkSelFn fn, void *arg) {
+    if (!v || !v->dense) return;
+    v->dense->sel = fn;
+    v->dense->sel_arg = arg;
+}
+
+void vk_q4_set_ple(Vulkan *v, const float *rows, const int *tokens) {
+    if (!v || !v->dense) return;
+    v->dense->pe_rows = rows;
+    v->dense->pe_tok = tokens;
+}
+
+const float *vk_q4_attn_in(const Vulkan *v, int layer) {
+    const VDense *t = v ? v->dense : NULL;
+    return t && t->q4 && t->ah_layer == layer ? (const float *)(t->hrb.map + t->hb_ah) : NULL;
+}
+
+/* the streams take a block output (mode 1: out with the token mixer's inject weights; 2: the
+ * FFN's, from the shared expert and the CPU; 0: the embeddings; 3: nothing), then the normalized
+ * streams with the gammas at norm into hcx / q4 */
+static int q4_resid(Vulkan *v, uint32_t mode, uint32_t norm, int n) {
+    VDense *t = v->dense;
+    const uint32_t c[16] = {(uint32_t)t->D, (uint32_t)t->o_hcr, (uint32_t)(mode == 1 ? t->o_out : t->o_sh), (uint32_t)t->o_q4,
+                            mode, norm, fbits(t->m->eps), (uint32_t)t->o_hcx,
+                            (uint32_t)t->in_y, (uint32_t)t->in_s, mode == 2 && t->ge_on ? (uint32_t)t->o_ge : NONE_OFF,
+                            (uint32_t)(mode == 1 ? t->o_inja : t->o_injf), (uint32_t)t->hc};
+    if (mode == 2) t->ge_on = 0;
+    return tok_run(v, T_HC_RESID, c, 1, (uint32_t)n);
+}
+
+/* a mixer from the normalized streams: [down | inject] (down only: no inject), the low rank, up,
+ * the mean into h (floats at ho, Q8_K at o_hq) */
+static int q4_mix(Vulkan *v, const VMat *di, const VMat *up, size_t inj, size_t ho, int n) {
+    VDense *t = v->dense;
+    const uint32_t un = (uint32_t)n, HD = (uint32_t)(t->hc * t->D);
+    int ok = tok_mm(v, di, t->o_q4, t->o_lo, n, t->lr + t->hc);
+    compute_barrier(v);
+    const uint32_t cl[16] = {(uint32_t)t->o_lo, (uint32_t)t->o_loq, inj == NONE_OFF ? NONE_OFF : (uint32_t)inj, (uint32_t)t->hc,
+                             fbits(1.f / (float)t->hc), (uint32_t)t->lr};
+    ok = ok && tok_run(v, T_HC_LO, cl, 1, un) && tok_mm(v, up, t->o_loq, t->o_hg, n, (int)HD);
+    compute_barrier(v);
+    const uint32_t cm[16] = {(uint32_t)t->o_hcx, (uint32_t)t->o_hg, (uint32_t)ho, (uint32_t)t->o_hq, (uint32_t)t->D, (uint32_t)t->hc};
+    return ok && tok_run(v, T_HC_MIX, cm, (uint32_t)(t->D / QK_K), un);
+}
+
+/* the n-gram embedding of layer l over the streams: the rows from IN, key and value, the gate, the conv */
+static int q4_ple(Vulkan *v, const VLayer *X, int n) {
+    VDense *t = v->dense;
+    const uint32_t un = (uint32_t)n, HD = (uint32_t)(t->hc * t->D), nb = (uint32_t)(t->pe_w / QK_K);
+    barrier(v, PS_COMPUTE, AC_SHADER_WRITE | AC_SHADER_READ, PS_TRANSFER, AC_TRANSFER_WRITE);
+    copy(v, &t->scratch, t->o_pe, &t->in, t->in_pe, (VkDeviceSize)n * t->pe_w * 4);
+    barrier(v, PS_TRANSFER, AC_TRANSFER_WRITE, PS_COMPUTE, AC_SHADER_READ);
+    const uint32_t cq[16] = {(uint32_t)t->o_pe, (uint32_t)t->o_peq, (uint32_t)t->pe_w * 4, nb * Q8_BYTES};
+    int ok = tok_run(v, T_QUANT, cq, nb, un);
+    ok = ok && tok_mm(v, X->ple_key, t->o_peq, t->o_pk, n, (int)HD) && tok_mm(v, X->ple_value, t->o_peq, t->o_out, n, t->D);
+    compute_barrier(v);
+    const uint32_t cg[16] = {(uint32_t)t->D, (uint32_t)t->o_pk, (uint32_t)t->o_hcr, (uint32_t)t->o_out,
+                             X->ple_nk, X->ple_nq, X->ple_nc, fbits(t->m->eps), (uint32_t)t->o_pg, (uint32_t)t->o_hg, (uint32_t)t->hc};
+    ok = ok && tok_run(v, T_PLE_GATE, cg, 1, un);
+    const uint32_t cc[16] = {HD, (uint32_t)t->o_hg, (uint32_t)t->o_pg, (uint32_t)t->o_hcr, un, X->ple_cw, (uint32_t)t->ple_state,
+                             (uint32_t)t->ple_k, (uint32_t)t->ple_dil, (uint32_t)t->in_tok, (uint32_t)t->ple_np};
+    return ok && tok_run(v, T_PLE_CONV, cc, (HD + 255) / 256, 1);
+}
+
+/* layer l up to the routed experts: the FFN output of layer l - 1 into the streams (or the
+ * embeddings), the n-gram embedding on its layer, the token mixer's mixer, DeltaNet or attention,
+ * its output into the streams, the FFN's mixer and the router; h and the logits to hrb */
+/* layer l up to its block: the FFN output of layer l - 1 into the streams (or the embeddings),
+ * the n-gram embedding on its layer, the token mixer's mixer; an attention layer's input to hrb */
+static int q4_pre(Vulkan *v, int l, int n) {
+    VDense *t = v->dense;
+    const Model *m = t->m;
+    const Layer *L = &m->layers[l];
+    const VLayer *X = &t->layers[l];
+    v->tag = "hc.resid";
+    int ok = q4_resid(v, l == 0 ? 0 : 2, X->hc_an, n);
+    if (l == t->ple_layer) {
+        v->tag = "ple";
+        ok = ok && q4_ple(v, X, n) && q4_resid(v, 3, X->hc_an, n);
+    }
+    v->tag = "hc.mix";
+    ok = ok && q4_mix(v, X->hc_adi, X->hc_aup, t->o_inja, t->o_h, n);
+    compute_barrier(v);
+    t->ah_layer = -1;
+    if (L->is_attn && m->qsa_kpool) {   /* the input of the indexer, for the CPU */
+        barrier(v, PS_COMPUTE, AC_SHADER_WRITE, PS_TRANSFER, AC_TRANSFER_READ);
+        copy(v, &t->hrb, t->hb_ah, &t->scratch, t->o_h, (VkDeviceSize)n * t->D * 4);
+        barrier(v, PS_TRANSFER, AC_TRANSFER_WRITE, PS_HOST, AC_HOST_READ);
+        barrier(v, PS_TRANSFER, AC_TRANSFER_READ, PS_COMPUTE, AC_SHADER_WRITE);
+        t->ah_layer = l;
+    }
+    return ok;
+}
+
+/* the rest of layer l up to the routed experts: DeltaNet or attention (list: over the positions
+ * the CPU chose, in IN at in_sel), its output into the streams, the FFN's mixer, the router; h and
+ * the logits to hrb */
+static int q4_post(Vulkan *v, int l, int n, int pos0, int list) {
+    VDense *t = v->dense;
+    const Model *m = t->m;
+    const Layer *L = &m->layers[l];
+    const VLayer *X = &t->layers[l];
+    const int D = t->D, hd = t->hd, qd = t->qd, kvd = t->kvd, vd = t->vd, vh = t->vh;
+    const uint32_t un = (uint32_t)n, E1 = (uint32_t)t->E + 1;
+    const size_t hq = t->o_hq, out = t->o_out;
+    int ok = 1;
+    if (L->is_delta) {
+        v->tag = "d.qkv";
+        const size_t big = t->o_big, z = t->o_z, tmp = t->o_tmp, al = t->o_al, be = t->o_be;
+        ok = ok && tok_mm(v, X->ssm_qkv, hq, big, n, t->qkvw) && tok_mm(v, X->ssm_z, hq, z, n, vd) &&
+             tok_mm(v, X->ssm_alpha, hq, al, n, vh) && tok_mm(v, X->ssm_beta, hq, be, n, vh);
+        compute_barrier(v);
+        const uint32_t cc[16] = {(uint32_t)t->qkvw, (uint32_t)big, (uint32_t)t->qkvw * 4, un, X->ssm_conv, X->state,
+                                 (uint32_t)t->kconv};
+        const uint32_t cr[16] = {(uint32_t)big, (uint32_t)t->qkvw * 4, (uint32_t)z, (uint32_t)vd * 4, (uint32_t)al, (uint32_t)be,
+                                 (uint32_t)tmp, un, X->state + (uint32_t)(4 * (t->kconv - 1) * t->qkvw), (uint32_t)t->kh,
+                                 (uint32_t)vh, fbits(m->eps), X->ssm_a, X->ssm_dt, X->ssm_norm, fbits(1.f / sqrtf((float)m->ssm_d))};
+        v->tag = "d.conv";
+        ok = ok && tok_run(v, T_DCONV, cc, (uint32_t)(t->qkvw + 255) / 256, 1);
+        v->tag = "d.rec";
+        ok = ok && tok_run(v, T_DREC_SIG, cr, (uint32_t)vh, 1);
+        v->tag = "d.out";
+        ok = ok && quant_tmp(v, vd, 0, n) && tok_mm(v, X->ssm_out, t->o_q2, out, n, D);
+    } else {
+        const size_t qg = t->o_qg, kv = t->o_kv, q = t->o_q, g = t->o_g, tmp = t->o_tmp;
+        v->tag = "a.qkv";
+        ok = ok && tok_mm(v, X->wq, hq, qg, n, 2 * qd) && tok_mm(v, X->wk, hq, kv, n, 2 * kvd) &&
+             tok_mm(v, X->wv, hq, kv + 4 * (size_t)kvd, n, 2 * kvd);
+        compute_barrier(v);
+        const size_t kbase = (size_t)L->attn_idx * (size_t)t->n_ctx * (size_t)kvd * 2;
+        const size_t krow = kbase + (size_t)pos0 * (size_t)kvd * 2;
+        const uint32_t cp[16] = {(uint32_t)hd, (uint32_t)qg, (uint32_t)kv, (uint32_t)t->nh, X->q_norm, X->k_norm,
+                                 (uint32_t)t->in_rope, fbits(m->eps), (uint32_t)krow,
+                                 (uint32_t)(t->kv_half + krow), (uint32_t)t->n_rot, (uint32_t)q, (uint32_t)g, (uint32_t)qd,
+                                 (uint32_t)kvd};
+        const uint32_t ca[16] = {(uint32_t)hd, (uint32_t)q, (uint32_t)g, (uint32_t)tmp, (uint32_t)kbase,
+                                 (uint32_t)(t->kv_half + kbase), (uint32_t)kvd, (uint32_t)qd, (uint32_t)pos0,
+                                 (uint32_t)(t->nh / t->nkv), list ? (uint32_t)t->in_sel : 0, list ? (uint32_t)t->sel_stride : 0,
+                                 fbits(1.f / sqrtf((float)hd))};
+        v->tag = "a.prep";
+        ok = ok && tok_run(v, T_QPREP, cp, (uint32_t)(t->nh + t->nkv), un);
+        v->tag = "a.attn";
+        ok = ok && tok_run(v, list ? T_QATTN_LIST : T_QATTN, ca, (uint32_t)t->nh, un);
+        v->tag = "a.out";
+        ok = ok && quant_tmp(v, qd, 0, n) && tok_mm(v, X->wo, t->o_q2, out, n, D);
+    }
+    compute_barrier(v);
+    v->tag = "hc.resid";
+    ok = ok && q4_resid(v, 1, X->hc_fn, n);
+    v->tag = "hc.mix";
+    ok = ok && q4_mix(v, X->hc_fdi, X->hc_fup, t->o_injf, t->o_h, n);
+    compute_barrier(v);
+    v->tag = "router";
+    const uint32_t cl[16] = {(uint32_t)D, (uint32_t)t->o_h, un, (uint32_t)t->o_rl, X->router, E1, E1, NONE_OFF};
+    ok = ok && tok_run(v, T_ROUTER, cl, (E1 + 3) / 4, (un + 7) / 8);
+    barrier(v, PS_COMPUTE, AC_SHADER_WRITE, PS_TRANSFER, AC_TRANSFER_READ);
+    copy(v, &t->hrb, 0, &t->scratch, t->o_h, (VkDeviceSize)n * D * 4);
+    copy(v, &t->hrb, t->hb_rl, &t->scratch, t->o_rl, (VkDeviceSize)n * E1 * 4);
+    barrier(v, PS_TRANSFER, AC_TRANSFER_WRITE, PS_HOST, AC_HOST_READ);
+    return ok;
+}
+
+static int q4_forward(Vulkan *v, const float *x, int n, const float *rope_cs, int pos0, float *logits, float *x_last) {
+    VDense *t = v->dense;
+    const Model *m = t->m;
+    const int D = t->D, hd = t->hd, nl = m->n_layer;
+    if (!t->pe_rows || !t->pe_tok) return 0;
+    t->in_rope = 4 * (size_t)n * D;
+    t->in_y = t->in_rope + 4 * (size_t)n * hd;
+    t->in_s = t->in_y + 4 * (size_t)n * D;
+    t->in_c = (t->in_s + 4 * (size_t)n + 255) & ~(size_t)255;
+    t->in_pe = (t->in_c + 8 * (size_t)n * m->n_expert_used + 255) & ~(size_t)255;
+    t->in_tok = t->in_pe + 4 * (size_t)n * t->pe_w;
+    t->ge_on = 0;
+    t->cur_split = 0;
+    t->hb_rl = 4 * (size_t)n * D;
+    t->hb_pl = t->hb_rl + 4 * (size_t)n * (t->E + 1);
+    t->hb_ah = (t->hb_pl + 4 * (size_t)t->E + 255) & ~(size_t)255;
+    t->in_sel = (t->in_tok + 4 * (size_t)n + 255) & ~(size_t)255;
+    /* past the indexer's budget the attention layers stop for the CPU's choice of positions */
+    const int sel = m->qsa_kpool && t->sel && pos0 + n > m->qsa_topk + m->qsa_kpool - 1;
+    memcpy(t->in.map, x, sizeof(float) * (size_t)n * D);
+    memcpy(t->in.map + t->in_rope, rope_cs, sizeof(float) * (size_t)n * hd);
+    memcpy(t->in.map + t->in_pe, t->pe_rows, sizeof(float) * (size_t)n * t->pe_w);
+    for (int i = 0; i < n; i++) {
+        const uint32_t id = (uint32_t)t->pe_tok[i];
+        memcpy(t->in.map + t->in_tok + 4 * (size_t)i, &id, 4);
+    }
+    t->pe_rows = NULL;
+    t->pe_tok = NULL;
+    int ok = 1;
+    for (int l = 0; l < nl && ok; l++) {
+        if (sel && m->layers[l].is_attn) {
+            ok = q4_pre(v, l, n) && submit(v);
+            if (ok) t->sel(t->sel_arg, l, (const float *)(t->hrb.map + t->hb_ah), n, (uint32_t *)(t->in.map + t->in_sel), t->sel_stride);
+            t->ah_layer = -1;   /* the callback took the indexer's keys */
+            ok = ok && q4_post(v, l, n, pos0, 1) && submit(v);
+        } else {
+            ok = q4_pre(v, l, n) && q4_post(v, l, n, pos0, 0) && submit(v);
+        }
+        t->sh_done = 0;
+        if (ok) hybrid_moe(v, l, 0, n);
+        ok = ok && !v->broken && (t->sh_done || hybrid_shared(v, l, 0, n));
+    }
+    t->ah_layer = -1;
+    v->tag = "hc.out";
+    ok = ok && q4_resid(v, 2, t->head_norm, n) && q4_mix(v, t->head_down, t->head_up, NONE_OFF, t->o_x, n);
+    compute_barrier(v);
+    ok = finish_pass(v, ok, n, logits, x_last);
+    v->ln = &v->lanes[1];
+    if (!wait_gpu(v)) ok = 0;
     v->ln = &v->lanes[0];
     return ok;
 }
@@ -2878,6 +3334,7 @@ int vk_dense_forward(Vulkan *v, const float *x, int n, const float *rope_cs, con
         fprintf(stderr, "Vulkan: simulated GPU failure (PITHOS_VK_FAIL)\n");
         return 0;
     }
+    if (t->q4) return q4_forward(v, x, n, rope_cs, pos0, logits, x_last);
     if (t->hybrid) return hybrid_forward(v, x, n, rope_cs, pos0, logits, x_last);
     if (t->ik) return ik_forward(v, x, n, pos0, logits);
     return finish_pass(v, dense_pass(v, x, n, rope_cs, rope_swa, pos0, NULL), n, logits, x_last);

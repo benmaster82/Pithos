@@ -1120,13 +1120,11 @@ static int real_main(int argc, char **argv) {
     /* Inkling 2 and the decision models (their attention mask) run on Vulkan only: --gpu auto takes
      * a discrete NVIDIA GPU, as for dense models */
     int ik_auto = 0;
-    if (m.hc && (a.gpu_auto || a.gpu_use)) {
-        /* Qwen4: only the dense matmuls of prompts go to Vulkan, which is not faster than the CPU on
-         * the reference laptop (experts dominate): --gpu auto stays on the CPU, --gpu vulkan tries it */
-        if (a.gpu_auto) fprintf(stderr, "GPU: Qwen4 runs on the CPU (--gpu vulkan: the dense matmuls of prompts on the GPU)\n");
-        else if (a.gpu_use & (USE_CL | USE_DX)) fprintf(stderr, "GPU: Qwen4 runs on Vulkan only (not OpenCL / Direct3D 12)\n");
-        a.gpu_use = a.gpu_auto ? 0 : a.gpu_use & USE_VK;
+    if (m.hc && (a.gpu_auto || a.gpu_use)) {   /* Qwen4: Vulkan only, as Inkling */
+        if (!a.gpu_auto && (a.gpu_use & (USE_CL | USE_DX))) fprintf(stderr, "GPU: Qwen4 runs on Vulkan only (not OpenCL / Direct3D 12)\n");
+        ik_auto = a.gpu_auto && a.gpu_device < 0;
         a.gpu_auto = 0;
+        a.gpu_use = USE_VK;
     }
     if ((m.ik || m.decision) && (a.gpu_auto || a.gpu_use)) {
         if (!a.gpu_auto && (a.gpu_use & (USE_CL | USE_DX)))
