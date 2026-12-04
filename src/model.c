@@ -1534,8 +1534,37 @@ static void rmsnorm(float *o, const float *x, const float *w, int n, float eps) 
     for (int i = 0; i < n; i++) o[i] = x[i] * s * w[i];
 }
 
-static void quantize_rows(const float *x, int n, int K, block_q8_K *q) {
-    for (int t = 0; t < n; t++) KS.quantize_q8_K(x + (size_t)t * K, q + (size_t)t * (K / QK_K), K);
+/* fn(c, arg, t0, t1) on the rows [t0, t1) of an n-row batch: a prompt batch is split over the
+ * thread pool (below 8 rows the work is too small to pay for it) */
+typedef void (*rows_fn)(Context *c, void *arg, int t0, int t1);
+typedef struct { Context *c; rows_fn fn; void *arg; int n, per; } RowsArgs;
+
+static void rows_task(void *ctx, int task, int tid) {
+    (void)tid;
+    const RowsArgs *a = (const RowsArgs *)ctx;
+    const int t0 = task * a->per, t1 = t0 + a->per < a->n ? t0 + a->per : a->n;
+    a->fn(a->c, a->arg, t0, t1);
+}
+
+static void par_rows(Context *c, int n, rows_fn fn, void *arg) {
+    const int nth = c->pool ? pool_size(c->pool) : 1;
+    if (n < 8 || nth < 2) { fn(c, arg, 0, n); return; }
+    const int per = (n + 2 * nth - 1) / (2 * nth);
+    RowsArgs a = { c, fn, arg, n, per };
+    pool_run(c->pool, rows_task, &a, (n + per - 1) / per);
+}
+
+typedef struct { const float *x; int K; block_q8_K *q; } QuantArgs;
+
+static void quant_rows(Context *c, void *arg, int t0, int t1) {
+    (void)c;
+    const QuantArgs *a = (const QuantArgs *)arg;
+    for (int t = t0; t < t1; t++) KS.quantize_q8_K(a->x + (size_t)t * a->K, a->q + (size_t)t * (a->K / QK_K), a->K);
+}
+
+static void quantize_rows(Context *c, const float *x, int n, int K, block_q8_K *q) {
+    QuantArgs a = { x, K, q };
+    par_rows(c, n, quant_rows, &a);
 }
 
 
@@ -1722,11 +1751,42 @@ static void qsa_select(Context *c, const Layer *L, int n) {
     pool_run(c->pool, qsa_task, &a, n);
 }
 
+/* rows [t0, t1) of the chunk: q and k normed and rotated, k and v into the cache */
+static void qk_rows(Context *c, void *arg, int t0, int t1) {
+    const Layer *L = (const Layer *)arg;
+    const Model *m = c->m;
+    const int hd = m->head_dim, kvd = m->n_kv_head * hd, qd = m->n_head * hd, qkvw = qd + 2 * kvd;
+    const float *inv_freq = L->is_swa ? c->inv_freq_swa : c->inv_freq;
+    const size_t lbase = (size_t)L->attn_idx * c->n_ctx * kvd;
+    for (int t = t0; t < t1; t++) {
+        float *q = c->big + (size_t)t * qkvw;
+        float *k = q + qd, *v = q + qd + kvd;
+        const int pos = c->pos + t;
+        if (m->q_gate)   /* per head [q | gate]: q into its row, sigmoid(gate) aside */
+            for (int h = 0; h < m->n_head; h++) {
+                const float *src = c->qg + (size_t)t * 2 * qd + (size_t)h * 2 * hd;
+                float *g = c->gate + (size_t)t * qd + h * hd;
+                memcpy(q + h * hd, src, sizeof(float) * hd);
+                for (int i = 0; i < hd; i++) g[i] = 1.f / (1.f + expf(-src[hd + i]));
+            }
+        for (int h = 0; h < m->n_head; h++) {
+            rmsnorm(q + h * hd, q + h * hd, L->q_norm, hd, m->eps);
+            rope_neox(q + h * hd, m->n_rot, pos, inv_freq);
+        }
+        for (int h = 0; h < m->n_kv_head; h++) {
+            rmsnorm(k + h * hd, k + h * hd, L->k_norm, hd, m->eps);
+            rope_neox(k + h * hd, m->n_rot, pos, inv_freq);
+        }
+        KS.f32_to_f16_row(k, c->kc + lbase + (size_t)pos * kvd, kvd);
+        KS.f32_to_f16_row(v, c->vc + lbase + (size_t)pos * kvd, kvd);
+    }
+}
+
 static void attention_block(Context *c, const Layer *L, int n) {
     const Model *m = c->m;
     const int D = m->dim, hd = m->head_dim, kvd = m->n_kv_head * hd, nbd = D / QK_K, qd = m->n_head * hd;
     const int qkvw = qd + 2 * kvd;
-    quantize_rows(c->h, n, D, c->hq);
+    quantize_rows(c, c->h, n, D, c->hq);
     job_clear(c);
     if (m->q_gate) job_add_q(c, &L->wq, NULL, c->hq, nbd, n, c->qg, 2 * qd);
     else job_add_q(c, &L->wq, NULL, c->hq, nbd, n, c->big, qkvw);
@@ -1745,36 +1805,12 @@ static void attention_block(Context *c, const Layer *L, int n) {
     double t0 = time_sec();
     if (L->attn_gate.data)
         for (int i = 0; i < n * m->n_head; i++) c->gate[i] = 1.f / (1.f + expf(-c->gate[i]));
-    if (m->q_gate)   /* per head [q | gate]: q into its row, sigmoid(gate) aside */
-        for (int t = 0; t < n; t++)
-            for (int h = 0; h < m->n_head; h++) {
-                const float *src = c->qg + (size_t)t * 2 * qd + (size_t)h * 2 * hd;
-                float *g = c->gate + (size_t)t * qd + h * hd;
-                memcpy(c->big + (size_t)t * qkvw + h * hd, src, sizeof(float) * hd);
-                for (int i = 0; i < hd; i++) g[i] = 1.f / (1.f + expf(-src[hd + i]));
-            }
-    const float *inv_freq = L->is_swa ? c->inv_freq_swa : c->inv_freq;
-    const size_t lbase = (size_t)L->attn_idx * c->n_ctx * kvd;
-    for (int t = 0; t < n; t++) {
-        float *q = c->big + (size_t)t * qkvw;
-        float *k = q + qd, *v = q + qd + kvd;
-        const int pos = c->pos + t;
-        for (int h = 0; h < m->n_head; h++) {
-            rmsnorm(q + h * hd, q + h * hd, L->q_norm, hd, m->eps);
-            rope_neox(q + h * hd, m->n_rot, pos, inv_freq);
-        }
-        for (int h = 0; h < m->n_kv_head; h++) {
-            rmsnorm(k + h * hd, k + h * hd, L->k_norm, hd, m->eps);
-            rope_neox(k + h * hd, m->n_rot, pos, inv_freq);
-        }
-        KS.f32_to_f16_row(k, c->kc + lbase + (size_t)pos * kvd, kvd);
-        KS.f32_to_f16_row(v, c->vc + lbase + (size_t)pos * kvd, kvd);
-    }
+    par_rows(c, n, qk_rows, (void *)L);
     AttnArgs a = { c, L, n, c->pos };
     pool_run(c->pool, attn_task, &a, n * m->n_head);
     c->stats.t_attn += time_sec() - t0;
 
-    quantize_rows(c->tmp, n, qd, c->tq);
+    quantize_rows(c, c->tmp, n, qd, c->tq);
     job_clear(c);
     job_add_q(c, &L->wo, NULL, c->tq, qd / QK_K, n, c->out, D);
     job_run(c, CAT_ATTN);
@@ -1835,11 +1871,53 @@ static void delta_task(void *ctx, int j, int tid) {
     }
 }
 
+typedef struct { Context *c; const Layer *L; int n; float *cs; } DeltaConvArgs;
+
+/* 256 channels of the chunk's q, k, v: the causal depthwise conv over the last K inputs (the state
+ * cs [K-1][qkv], oldest first), then silu, in place; every channel on its own through the tokens */
+static void delta_conv_task(void *ctx, int task, int tid) {
+    (void)tid;
+    const DeltaConvArgs *a = (const DeltaConvArgs *)ctx;
+    const Layer *L = a->L;
+    const Model *m = a->c->m;
+    const int d = m->ssm_d, kd = m->ssm_kh * d, vd = m->ssm_vh * d, qkv = 2 * kd + vd, K = m->ssm_conv_k;
+    const int bw = qkv + vd + 2 * m->ssm_vh;
+    const int c0 = task * 256, c1 = c0 + 256 < qkv ? c0 + 256 : qkv;
+    for (int t = 0; t < a->n; t++) {
+        float *x = a->c->big + (size_t)t * bw;
+        for (int ch = c0; ch < c1; ch++) {
+            const float *w = L->ssm_conv + (size_t)ch * K, xin = x[ch];
+            float acc = w[K - 1] * xin;
+            for (int k = 0; k < K - 1; k++) acc += w[k] * a->cs[(size_t)k * qkv + ch];
+            for (int k = 0; k < K - 2; k++) a->cs[(size_t)k * qkv + ch] = a->cs[(size_t)(k + 1) * qkv + ch];
+            a->cs[(size_t)(K - 2) * qkv + ch] = xin;
+            x[ch] = acc / (1.f + expf(-acc));
+        }
+    }
+}
+
+/* q and k of rows [t0, t1): L2 norm per head (x / max(|x|, eps)), q also times 1/sqrt(d) */
+static void delta_norm_rows(Context *c, void *arg, int t0, int t1) {
+    (void)arg;
+    const Model *m = c->m;
+    const int d = m->ssm_d, kd = m->ssm_kh * d, vd = m->ssm_vh * d, bw = 2 * kd + 2 * vd + 2 * m->ssm_vh;
+    for (int t = t0; t < t1; t++)
+        for (int h = 0; h < 2 * m->ssm_kh; h++) {
+            float *v = c->big + (size_t)t * bw + (size_t)h * d;
+            double ss = 0;
+            for (int i = 0; i < d; i++) ss += (double)v[i] * v[i];
+            const double nrm = sqrt(ss);
+            float s = (float)(1.0 / (nrm > m->eps ? nrm : m->eps));
+            if (h < m->ssm_kh) s /= sqrtf((float)d);
+            for (int i = 0; i < d; i++) v[i] *= s;
+        }
+}
+
 static void deltanet_block(Context *c, const Layer *L, int n) {
     const Model *m = c->m;
     const int D = m->dim, nbd = D / QK_K, d = m->ssm_d, kd = m->ssm_kh * d, vd = m->ssm_vh * d, vh = m->ssm_vh;
     const int qkv = 2 * kd + vd, bw = qkv + vd + 2 * vh, K = m->ssm_conv_k;
-    quantize_rows(c->h, n, D, c->hq);
+    quantize_rows(c, c->h, n, D, c->hq);
     job_clear(c);
     job_add_q(c, &L->ssm_qkv, NULL, c->hq, nbd, n, c->big, bw);
     job_add_q(c, &L->ssm_z, NULL, c->hq, nbd, n, c->big + qkv, bw);
@@ -1849,33 +1927,14 @@ static void deltanet_block(Context *c, const Layer *L, int n) {
 
     double t0 = time_sec();
     float *cs = c->conv + c->delta_off + (size_t)L->delta_idx * c->delta_size;   /* [K-1][qkv], oldest first */
-    for (int t = 0; t < n; t++) {
-        float *x = c->big + (size_t)t * bw;
-        /* causal depthwise conv over the last K inputs, then silu (in place) */
-        for (int ch = 0; ch < qkv; ch++) {
-            const float *w = L->ssm_conv + (size_t)ch * K, xin = x[ch];
-            float acc = w[K - 1] * xin;
-            for (int k = 0; k < K - 1; k++) acc += w[k] * cs[(size_t)k * qkv + ch];
-            for (int k = 0; k < K - 2; k++) cs[(size_t)k * qkv + ch] = cs[(size_t)(k + 1) * qkv + ch];
-            cs[(size_t)(K - 2) * qkv + ch] = xin;
-            x[ch] = acc / (1.f + expf(-acc));
-        }
-        /* q and k: L2 norm per head (x / max(|x|, eps)), q also times 1/sqrt(d) */
-        for (int h = 0; h < 2 * m->ssm_kh; h++) {
-            float *v = x + (size_t)h * d;
-            double ss = 0;
-            for (int i = 0; i < d; i++) ss += (double)v[i] * v[i];
-            const double nrm = sqrt(ss);
-            float s = (float)(1.0 / (nrm > m->eps ? nrm : m->eps));
-            if (h < m->ssm_kh) s /= sqrtf((float)d);
-            for (int i = 0; i < d; i++) v[i] *= s;
-        }
-    }
+    DeltaConvArgs ca = { c, L, n, cs };
+    pool_run(c->pool, delta_conv_task, &ca, (qkv + 255) / 256);
+    par_rows(c, n, delta_norm_rows, NULL);
     DeltaArgs a = { c, L, n, cs + (size_t)(K - 1) * qkv };
     pool_run(c->pool, delta_task, &a, vh);
     c->stats.t_attn += time_sec() - t0;
 
-    quantize_rows(c->tmp, n, vd, c->tq);
+    quantize_rows(c, c->tmp, n, vd, c->tq);
     job_clear(c);
     job_add_q(c, &L->ssm_out, NULL, c->tq, vd / QK_K, n, c->out, D);
     job_run(c, CAT_CONV);
@@ -1886,7 +1945,7 @@ static void deltanet_block(Context *c, const Layer *L, int n) {
 static void shortconv_block(Context *c, const Layer *L, int n) {
     const Model *m = c->m;
     const int D = m->dim, nbd = D / QK_K, lc = m->l_cache;
-    quantize_rows(c->h, n, D, c->hq);
+    quantize_rows(c, c->h, n, D, c->hq);
     job_clear(c);
     job_add_q(c, &L->in_proj, NULL, c->hq, nbd, n, c->big, 3 * D);
     job_run(c, CAT_CONV);
@@ -1905,7 +1964,7 @@ static void shortconv_block(Context *c, const Layer *L, int n) {
             y[ch] = bcx[D + ch] * acc;
         }
     }
-    quantize_rows(c->tmp, n, D, c->tq);
+    quantize_rows(c, c->tmp, n, D, c->tq);
     job_clear(c);
     job_add_q(c, &L->out_proj, NULL, c->tq, nbd, n, c->out, D);
     job_run(c, CAT_CONV);
@@ -1917,13 +1976,13 @@ static void shortconv_block(Context *c, const Layer *L, int n) {
 static void swiglu(Context *c, const Mat *gate, const Mat *up, const Mat *down, int n, float *out) {
     const Model *m = c->m;
     const int D = m->dim, nbd = D / QK_K, F = gate->rows;
-    quantize_rows(c->h, n, D, c->hq);
+    quantize_rows(c, c->h, n, D, c->hq);
     job_clear(c);
     job_add_q(c, gate, NULL, c->hq, nbd, n, c->fg, F);
     job_add_q(c, up, NULL, c->hq, nbd, n, c->fu, F);
     job_run(c, CAT_DENSE);
     KS.silu_mul(c->fg, c->fu, n * F);
-    quantize_rows(c->fg, n, F, c->fq);
+    quantize_rows(c, c->fg, n, F, c->fq);
     job_clear(c);
     job_add_q(c, down, NULL, c->fq, F / QK_K, n, out, D);
     job_run(c, CAT_DENSE);
@@ -2091,7 +2150,7 @@ static void moe_ffn(Context *c, const Layer *L, int layer, int n) {
     }
 
     /* assignment list grouped by expert; gather quantized inputs */
-    quantize_rows(c->h, n, D, c->hq);
+    quantize_rows(c, c->h, n, D, c->hq);
     int fill[MAX_EXPERT];
     memcpy(fill, off, sizeof(int) * E);
     for (int t = 0; t < n; t++)
@@ -2118,7 +2177,7 @@ static void moe_ffn(Context *c, const Layer *L, int layer, int n) {
 
     const int na = off[E];
     KS.silu_mul(c->eg, c->eu, na * F);
-    quantize_rows(c->eg, na, F, c->eq);
+    quantize_rows(c, c->eg, na, F, c->eq);
 
     job_clear(c);
     for (int e = 0; e < E; e++) {
@@ -2164,7 +2223,7 @@ static int cpu_experts_one(Context *c, const Layer *L, const int *sel, const int
     for (int k = 0; k < K; k++)
         if (slot[k] < 0) idx[na++] = k;
     if (!na) return 0;
-    quantize_rows(c->h, 1, D, c->hq);
+    quantize_rows(c, c->h, 1, D, c->hq);
     job_clear(c);
     for (int a = 0; a < na; a++) {
         const int e = sel[idx[a]];
@@ -2175,7 +2234,7 @@ static int cpu_experts_one(Context *c, const Layer *L, const int *sel, const int
     }
     job_run(c, CAT_EXP_GU);
     KS.silu_mul(c->eg, c->eu, na * F);
-    quantize_rows(c->eg, na, F, c->eq);
+    quantize_rows(c, c->eg, na, F, c->eq);
     job_clear(c);
     for (int a = 0; a < na; a++) {
         const int e = sel[idx[a]];
@@ -2747,7 +2806,7 @@ static void ik_moe(Context *c, const Layer *L, int ip, int n) {
     for (int e = 0; e < E; e++) off[e + 1] = off[e] + cnt[e];
     memcpy(fill, off, sizeof(int) * E);
     /* assignments grouped by expert: their token (a_tok), their expert (a_slot) */
-    quantize_rows(c->h, n, D, c->hq);
+    quantize_rows(c, c->h, n, D, c->hq);
     for (int t = 0; t < n; t++)
         for (int k = 0; k < K; k++) {
             if (c->on_gpu[(size_t)t * K + k]) { c->tok_a[(size_t)t * K + k] = -1; continue; }
@@ -2820,7 +2879,7 @@ static void ik_layer(Context *c, int slot, int ip, int n, float **blk, int *nblk
         }
     const float *qin = in, *kin = ninp > 1 ? in + BD : in, *vin = ninp > 1 ? in + 2 * BD : in;
     block_q8_K *qq = c->ik.qin, *kq = ninp > 1 ? qq + (size_t)n * nbd : qq, *vq = ninp > 1 ? qq + (size_t)2 * n * nbd : qq;
-    for (int j = 0; j < ninp; j++) quantize_rows(in + j * BD, n, D, qq + (size_t)j * n * nbd);
+    for (int j = 0; j < ninp; j++) quantize_rows(c, in + j * BD, n, D, qq + (size_t)j * n * nbd);
 
     job_clear(c);
     job_add_q(c, &L->wq, NULL, qq, nbd, n, c->ik.q, qd);
@@ -2866,7 +2925,7 @@ static void ik_layer(Context *c, int slot, int ip, int n, float **blk, int *nblk
     pool_run(c->pool, ik_attn_task, &aa, n * nh);
     for (size_t i = 0; i < (size_t)n * qd; i++) c->tmp[i] /= 1.f + expf(-c->ik.g[i]);
     c->stats.t_attn += time_sec() - t0;
-    quantize_rows(c->tmp, n, qd, c->tq);
+    quantize_rows(c, c->tmp, n, qd, c->tq);
     job_clear(c);
     job_add_q(c, &L->wo, NULL, c->tq, qd / QK_K, n, c->out, D);
     job_run(c, CAT_ATTN);
@@ -2944,27 +3003,42 @@ static void hc_norm(const Model *m, float *o, const float *x, const float *w) {
 /* A hyper-connection mixer over n rows of streams res [n][hc][dim]: xn = the streams normalized,
  * [lo | inject] = di xn / hc, gate = up silu(lo), h = the mean over the streams of xn sigmoid(gate)
  * into h [n][dim]; inj [n][hc] gets the inject logits (di without inject rows: none) */
-static void hc_mix(Context *c, const float *res, int n, const float *norm, const Mat *di, const Mat *up, float *h, float *inj) {
+typedef struct { const float *res, *norm; float *h, *inj; int dw; } HcArgs;
+
+/* the streams of rows [t0, t1) normed (into hcx) and quantized */
+static void hc_in_rows(Context *c, void *arg, int t0, int t1) {
+    const HcArgs *a = (const HcArgs *)arg;
     const Model *m = c->m;
-    const int D = m->dim, hc = m->hc, HD = hc * D, lr = m->hc_lr, dw = di->rows;
-    for (int t = 0; t < n; t++) hc_norm(m, c->hcx + (size_t)t * HD, res + (size_t)t * HD, norm);
-    quantize_rows(c->hcx, n, HD, c->hcq);
-    job_clear(c);
-    job_add_q(c, di, NULL, c->hcq, HD / QK_K, n, c->hcl, dw);
-    job_run(c, CAT_DENSE);
-    const float inv = 1.f / (float)hc;
-    for (int t = 0; t < n; t++) {
-        float *lo = c->hcl + (size_t)t * dw;
-        for (int i = 0; i < lr; i++) { const float v = lo[i] * inv; lo[i] = v * sigm(v); }
-        if (inj) for (int s = 0; s < hc; s++) inj[(size_t)t * hc + s] = lo[lr + s] * inv;
-        quantize_rows(lo, 1, lr, c->hcq + (size_t)t * (lr / QK_K));
+    const size_t HD = (size_t)m->hc * m->dim;
+    for (int t = t0; t < t1; t++) {
+        hc_norm(m, c->hcx + t * HD, a->res + t * HD, a->norm);
+        KS.quantize_q8_K(c->hcx + t * HD, c->hcq + t * (HD / QK_K), (int)HD);
     }
-    job_clear(c);
-    job_add_q(c, up, NULL, c->hcq, lr / QK_K, n, c->hcg, HD);
-    job_run(c, CAT_DENSE);
-    for (int t = 0; t < n; t++) {
+}
+
+/* lo <- silu(lo / hc), quantized; the inject logits aside */
+static void hc_lo_rows(Context *c, void *arg, int t0, int t1) {
+    const HcArgs *a = (const HcArgs *)arg;
+    const Model *m = c->m;
+    const int hc = m->hc, lr = m->hc_lr;
+    const float inv = 1.f / (float)hc;
+    for (int t = t0; t < t1; t++) {
+        float *lo = c->hcl + (size_t)t * a->dw;
+        for (int i = 0; i < lr; i++) { const float v = lo[i] * inv; lo[i] = v * sigm(v); }
+        if (a->inj) for (int s = 0; s < hc; s++) a->inj[(size_t)t * hc + s] = lo[lr + s] * inv;
+        KS.quantize_q8_K(lo, c->hcq + (size_t)t * (lr / QK_K), lr);
+    }
+}
+
+/* h = the mean over the streams of xn sigmoid(gate) */
+static void hc_out_rows(Context *c, void *arg, int t0, int t1) {
+    const HcArgs *a = (const HcArgs *)arg;
+    const Model *m = c->m;
+    const int D = m->dim, hc = m->hc, HD = hc * D;
+    const float inv = 1.f / (float)hc;
+    for (int t = t0; t < t1; t++) {
         const float *xn = c->hcx + (size_t)t * HD, *g = c->hcg + (size_t)t * HD;
-        float *o = h + (size_t)t * D;
+        float *o = a->h + (size_t)t * D;
         for (int i = 0; i < D; i++) {
             float acc = 0;
             for (int s = 0; s < hc; s++) acc += xn[(size_t)s * D + i] * sigm(g[(size_t)s * D + i]);
@@ -2973,17 +3047,41 @@ static void hc_mix(Context *c, const float *res, int n, const float *norm, const
     }
 }
 
+static void hc_mix(Context *c, const float *res, int n, const float *norm, const Mat *di, const Mat *up, float *h, float *inj) {
+    const Model *m = c->m;
+    const int HD = m->hc * m->dim, lr = m->hc_lr, dw = di->rows;
+    HcArgs a = { res, norm, h, inj, dw };
+    par_rows(c, n, hc_in_rows, &a);
+    job_clear(c);
+    job_add_q(c, di, NULL, c->hcq, HD / QK_K, n, c->hcl, dw);
+    job_run(c, CAT_DENSE);
+    par_rows(c, n, hc_lo_rows, &a);
+    job_clear(c);
+    job_add_q(c, up, NULL, c->hcq, lr / QK_K, n, c->hcg, HD);
+    job_run(c, CAT_DENSE);
+    par_rows(c, n, hc_out_rows, &a);
+}
+
 /* res [n][hc][dim] += 2 sigmoid(inject) out: every stream adds the block output with its own weight */
-static void hc_combine(Context *c, int n, const float *out, const float *inj) {
+typedef struct { const float *out, *inj; } HcCombArgs;
+
+static void hc_comb_rows(Context *c, void *arg, int t0, int t1) {
+    const HcCombArgs *a = (const HcCombArgs *)arg;
+    const float *out = a->out, *inj = a->inj;
     const Model *m = c->m;
     const int D = m->dim, hc = m->hc;
-    for (int t = 0; t < n; t++)
+    for (int t = t0; t < t1; t++)
         for (int s = 0; s < hc; s++) {
             const float w = 2.f * sigm(inj[(size_t)t * hc + s]);
             float *r = c->hcr + ((size_t)t * hc + s) * D;
             const float *o = out + (size_t)t * D;
             for (int i = 0; i < D; i++) r[i] += w * o[i];
         }
+}
+
+static void hc_combine(Context *c, int n, const float *out, const float *inj) {
+    HcCombArgs a = { out, inj };
+    par_rows(c, n, hc_comb_rows, &a);
 }
 
 /* The PLE rows of a token: the n-gram windows (tok, its predecessors) hashed per head,
@@ -3185,7 +3283,7 @@ static void forward_chunk(Context *c, const int *tokens, int n, int want_logits,
         if (m->output.type == GGML_F32 || m->output.type == GGML_F16) {
             job_add_f(c, &m->output, c->h, D, n, all_logits, m->n_vocab);
         } else {
-            quantize_rows(c->h, n, D, c->hq);
+            quantize_rows(c, c->h, n, D, c->hq);
             job_add_q(c, &m->output, NULL, c->hq, D / QK_K, n, all_logits, m->n_vocab);
         }
         job_run(c, CAT_LOGITS);
@@ -3198,7 +3296,7 @@ static void forward_chunk(Context *c, const int *tokens, int n, int want_logits,
         if (m->output.type == GGML_F32 || m->output.type == GGML_F16) {
             job_add_f(c, &m->output, c->h, D, 1, c->logits, m->n_vocab);
         } else {
-            quantize_rows(c->h, 1, D, c->hq);
+            quantize_rows(c, c->h, 1, D, c->hq);
             job_add_q(c, &m->output, NULL, c->hq, D / QK_K, 1, c->logits, m->n_vocab);
         }
         job_run(c, CAT_LOGITS);
@@ -3288,7 +3386,7 @@ void ctx_matmul(Context *c, const Mat *w, const float *x, int n, float *out) {
         return;
     }
     block_q8_K *q = (block_q8_K *)aligned_malloc(sizeof(block_q8_K) * (size_t)n * (w->cols / QK_K) + 64, 64);
-    quantize_rows(x, n, w->cols, q);
+    quantize_rows(c, x, n, w->cols, q);
     job_add_q(c, w, NULL, q, w->cols / QK_K, n, out, w->rows);
     job_run(c, CAT_DENSE);
     aligned_free(q);
@@ -3352,7 +3450,7 @@ int ctx_decide(Context *c, const int *tokens, int n, const int *grp, const int *
     if (m->output.type == GGML_F32 || m->output.type == GGML_F16) {
         job_add_f(c, &m->output, c->h, D, nr, logits, m->n_vocab);
     } else {
-        quantize_rows(c->h, nr, D, c->hq);
+        quantize_rows(c, c->h, nr, D, c->hq);
         job_add_q(c, &m->output, NULL, c->hq, D / QK_K, nr, logits, m->n_vocab);
     }
     job_run(c, CAT_LOGITS);
