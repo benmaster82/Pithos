@@ -190,6 +190,9 @@ page to try it in the browser.
   tool, which one, which language or topic, is the draft answer safe to send.
 
 ## Done
+- v0.9.3: faster prompts. The per-token work of a prompt batch that ran on one thread (activation
+  quantization, attention's norms and rotation, the Gated DeltaNet convolution, Qwen4's
+  hyper-connection mixers) uses every core; on Vulkan, Qwen4's prompts use the experts cached in VRAM.
 - v0.9.2: Qwen4-35B-A3B (experimental) on the CPU and on Vulkan: hyper-connections, n-gram hash
   embeddings, the sparse attention past 2,048 tokens, the most used IQ experts in VRAM; GGUF models
   split in several files; `--ppl` one batch at a time.

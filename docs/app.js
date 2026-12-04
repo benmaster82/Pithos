@@ -54,7 +54,7 @@ const MODELS = {
     part2:{file:'Qwen4-35B-A3B-UD-IQ2_XXS-00002-of-00002.gguf',download:'11.5 GB',
       url:'https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00002-of-00002.gguf',
       hash:'419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4'},
-    download:'23.4 GB',ram:'16',gpu:'~18 tok/s',gpuBench:'benchmark 18.3',cpu:'~6 tok/s',cpuBench:'benchmark 6.0',
+    download:'23.4 GB',ram:'16',gpu:'~19 tok/s',gpuBench:'benchmark 19.4',cpu:'~6 tok/s',cpuBench:'benchmark 6.5',
     disk:'At least 24 GB free for the model',diskDetail:'About 23.4 GB to download in two files: the model and its n-gram table. Allow extra room for the compiler and, if used, Ubuntu.',
     blurb:'Qwen\'s newest model, 35 billion parameters and about 3 billion active (experimental): hyper-connections, n-gram embeddings read from a table on disk, and sparse attention past 2,048 tokens. It reasons and calls tools; best with a GPU.'},
   inkling:{id:'inkling-2-mini',name:'Inkling 2 Mini',file:'Inkling-2-Mini-UD-IQ3_XXS.gguf',tier:16,role:'Looped MoE · coding and agents',tag:'experimental',

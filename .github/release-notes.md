@@ -1,15 +1,15 @@
 Pithos is a dependency-free C engine that runs Liquid AI's LFM2.5-24B-A2B, LFM2.5-8B-A1B, LFM3-1.7B,
 LFM3-Audio-2B and d1-2B, and Qwen3.6-35B-A3B, Qwen4-35B-A3B and Inkling 2 Mini (experimental),
 locally, with a terminal chat, the Pandora web chat, an OpenAI-compatible server and a terminal agent.
-This release adds Qwen4-35B-A3B, released by Qwen the same day.
+This release reads prompts faster, most of all with Qwen4 and Qwen3.6.
 
 ## Downloads
 
 | File | For |
 |---|---|
-| `pithos-0.9.2-windows-x64.zip` | Windows 10 / 11, 64-bit (AVX2, AVX or scalar kernels chosen at run time) |
-| `pithos-0.9.2-linux-x64.tar.gz` | Linux x86-64 with glibc 2.34 or newer (Ubuntu 22.04+, Debian 12+, RHEL / Rocky 9+, Fedora 35+...) |
-| `pithos-0.9.2-linux-arm64.tar.gz` | Linux ARM64 (**experimental**): `pithos` for ARMv8.2 with dot product (Raspberry Pi 5, RK3566 / RK3588, Graviton 2+), `pithos-armv8` for older cores (Raspberry Pi 3 / 4) |
+| `pithos-0.9.3-windows-x64.zip` | Windows 10 / 11, 64-bit (AVX2, AVX or scalar kernels chosen at run time) |
+| `pithos-0.9.3-linux-x64.tar.gz` | Linux x86-64 with glibc 2.34 or newer (Ubuntu 22.04+, Debian 12+, RHEL / Rocky 9+, Fedora 35+...) |
+| `pithos-0.9.3-linux-arm64.tar.gz` | Linux ARM64 (**experimental**): `pithos` for ARMv8.2 with dot product (Raspberry Pi 5, RK3566 / RK3588, Graviton 2+), `pithos-armv8` for older cores (Raspberry Pi 3 / 4) |
 | `SHA256SUMS` | checksums of the archives |
 
 The model is not included: download it as described in the README (LFM3-1.7B is 1.1 GB, the 8B
@@ -22,41 +22,42 @@ The Windows binary is not signed, so SmartScreen may warn about an unknown publi
 binaries passed the kernel tests and a short generation on GitHub's ARM64 runners (Neoverse); they
 have not been tried on single-board computers yet. Reports are welcome.
 
-## What's new since v0.9.1
+## What's new since v0.9.2
 
-**Qwen4-35B-A3B (experimental).** Qwen's new model keeps the layer stack of Qwen3.6 (Gated
-DeltaNet and attention layers, 256 experts, 8 of them and a shared one per token) and adds three
-things, all implemented in Pithos:
+**Every core on the prompt.** Besides the matrix products, a prompt batch has per-token work:
+quantizing the activations, the attention's norms and rotation, the Gated DeltaNet convolution and,
+in Qwen4, the hyper-connection mixers. That work ran on one thread while the other cores waited; it
+now uses all of them. The results are the same, bit for bit, on every model.
 
-- **hyper-connections**: four residual streams instead of one, mixed by small low-rank networks
-  before every block and at the output, in place of the layer norms;
-- **n-gram embeddings**: on one layer, the bigram and trigram ending at each token pick 16 rows of a
-  table of 160 million rows (11 GB, the second file of the model). Only those rows are read, so the
-  table stays on disk;
-- **sparse attention**: past 2,048 tokens of context, each attention layer reads only the 512 blocks
-  of 4 positions its indexer scores best, plus the token's own incomplete block.
+**Qwen4's experts in VRAM, in the prompt too.** With Vulkan the most used experts live in the VRAM
+left over, but a prompt batch sent all its experts to the CPU. Now the GPU computes the cached ones
+while the CPU computes the others, as it already did while generating. The cache fills while the
+model writes, so a chat's later prompts are the fastest.
 
-The file is unsloth's `UD-IQ2_XXS` (two files, 23.4 GB): keep them in the same folder and pass the
-first one with `-m`. With Vulkan every layer runs on the GPU and the routed experts on the CPU; the
-most used experts also live in the VRAM that is left (about 750 of them on a 4 GB GPU). Past 2,048
-tokens each attention layer stops for the CPU to choose the blocks its tokens read.
+Prompt speed on a 6-core laptop with 16 GB of RAM and a 4 GB laptop GPU, measured alternating with
+v0.9.2 (the laptop's speed varies with its temperature):
 
-| Qwen4-35B-A3B UD-IQ2_XXS on a 6-core laptop with 16 GB of RAM and a 4 GB laptop GPU, warm | Prompt | Generation |
+| Prompt, 256 tokens | v0.9.2 | v0.9.3 |
 |---|---:|---:|
-| CPU only (`--gpu off`) | 12.0 tok/s | 6.0 tok/s |
-| **Vulkan (default)** | **52.3 tok/s** | **18.3 tok/s** |
+| Qwen4-35B-A3B, CPU only | 14.9 tok/s | 30.0 tok/s |
+| Qwen4-35B-A3B, Vulkan | 42.5 tok/s | 53 tok/s (61 with the expert cache filled) |
+| Qwen3.6-35B-A3B, CPU only | 7.6 tok/s | 15.5 tok/s |
+| LFM2.5-24B-A2B, CPU only | 53 tok/s | 56-60 tok/s |
+| LFM3-1.7B, CPU only | 68.5 tok/s | 74.7 tok/s |
 
-Checked against llama.cpp b12977: the same token ids, and perplexity 1.2347 on the CPU and 1.2330 on
-Vulkan against 1.2368 on the license text in 512-token chunks; 3.1678 against 3.1568 on the README
-in chunks of 2,304 tokens, where the sparse attention works past 2,048 (3.1753 with dense
-attention). The chat template (reasoning effort, tool turns) and tool calls work in the terminal
-chat, the server, Pandora and the agents.
+Generation speed does not change. With Qwen4 on the same laptop and in the same conditions,
+llama.cpp b12977 read a 512-token prompt at 45-50 tok/s with two layers of experts in VRAM
+(`-ncmoe 38`), and Pithos at 54-65 tok/s; Pithos generated at 13-19 tok/s, llama.cpp at 9-10.
 
 **Other changes.**
-- Models split in several GGUF files (`-00001-of-00002.gguf` ...) open from their first file.
-- `--ppl` keeps the logits of one batch at a time, not of a whole chunk: long chunks with a large
-  vocabulary no longer need gigabytes of RAM. The results do not change.
+- A Vulkan prompt pass longer than 256 tokens with experts in VRAM (Qwen4, Inkling) no longer
+  writes past the end of a per-token array.
+- `--bench` also measures the prompt again after the generation, with the expert cache filled as
+  in a chat's next turn.
 
-The other models give the same answers and perplexities as in v0.9.1.
+Every model gives the same answers and the same CPU perplexities as in v0.9.2. On Vulkan, Qwen4's
+perplexity on the license text is 1.2351 (v0.9.2: 1.2330; CPU 1.2347; llama.cpp 1.2368), because
+more experts are computed on the GPU; past 2,048 tokens of context (sparse attention) it is the
+same as in v0.9.2.
 
 See the README for the full documentation and the measured results.

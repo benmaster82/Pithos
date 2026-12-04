@@ -423,15 +423,20 @@ adds three things Pithos implements:
 
 With Vulkan (the default on a discrete GPU) every layer runs on the GPU and the routed experts on the
 CPU, as for Qwen3.6; the most used experts also live in the VRAM that is left (about 750 of them,
-1.3 GB, on a 4 GB GPU), and the GPU computes them while the CPU computes the others. Past 2,048
+1.3 GB, on a 4 GB GPU), and the GPU computes them while the CPU computes the others, in the
+prompt too (the cache fills while the model writes, so a chat's later prompts are faster). Past 2,048
 tokens each attention layer stops for the CPU to choose the blocks its tokens read. The n-gram rows
 are read from the table on disk by the CPU and sent with each pass.
 
 | Qwen4-35B-A3B UD-IQ2_XXS on the reference laptop (6-core CPU, 16 GB, 4 GB laptop GPU), `--bench 512,128`, warm | Prompt | Generation |
 |---|---:|---:|
-| Pithos, CPU only (`--gpu off`) | 12.0 tok/s | 6.0 tok/s |
-| Pithos, Vulkan, every routed expert on the CPU (`PITHOS_VK_NOEXP=1`) | 45.0 tok/s | 14.9 tok/s |
-| **Pithos, Vulkan (default here)** | **52.3 tok/s** | **18.3 tok/s** |
+| Pithos, CPU only (`--gpu off`) | 20.8 tok/s | 6.5 tok/s |
+| Pithos, Vulkan, every routed expert on the CPU (`PITHOS_VK_NOEXP=1`) | 46.1 tok/s | 15.9 tok/s |
+| **Pithos, Vulkan (default here)** | **64.9 tok/s** | **19.4 tok/s** |
+
+In v0.9.2 the same rows were 12.0 / 6.0, 45.0 / 14.9 and 52.3 / 18.3. Measured on the same laptop
+in the same conditions, llama.cpp b12977 read the 512-token prompt at 45-50 tok/s with two layers of
+experts in VRAM (`-ncmoe 38`, its best on this GPU) and generated at 9-10 tok/s.
 
 The tokenizer gives the same ids as llama.cpp, and the perplexity matches llama.cpp b12977: 1.2347
 (Vulkan 1.2330) against 1.2368 on the license text in 512-token chunks; 3.1678 against 3.1568 on this
