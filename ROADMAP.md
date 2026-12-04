@@ -190,6 +190,9 @@ page to try it in the browser.
   tool, which one, which language or topic, is the draft answer safe to send.
 
 ## Done
+- v0.9.2: Qwen4-35B-A3B (experimental) on the CPU and on Vulkan: hyper-connections, n-gram hash
+  embeddings, the sparse attention past 2,048 tokens, the most used IQ experts in VRAM; GGUF models
+  split in several files; `--ppl` one batch at a time.
 - v0.9.1: the agents' system prompt and tools prepared in advance and the same every day and in
   every folder (Pandora and the terminal agent), the first checkpoint of every stored conversation
   kept on disk, answers in the user's language with the request's names kept as written,
