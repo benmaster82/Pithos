@@ -2107,12 +2107,12 @@ static void moe_ffn(Context *c, const Layer *L, int layer, int n) {
     }
 
     /* (token, expert) pairs whose expert is cached in VRAM run on the GPU, concurrently
-     * with the CPU computing the others */
+     * with the CPU computing the others (Vulkan: up to VK_MOE_MAX of them, prompt chunks have more) */
     int ng = 0;
-    const int vk = !c->gpu && c->vk_exp && n * K <= VK_MOE_MAX && vk_moe_ready(c->vk, n * K);   /* the Vulkan pass's experts in VRAM */
+    const int vk = !c->gpu && c->vk_exp && vk_moe_ready(c->vk, n * K < VK_MOE_MAX ? n * K : VK_MOE_MAX);
     if (c->gpu || vk) {
         for (int i = 0; i < n * K; i++) {
-            c->on_gpu[i] = vk ? vk_expert_resident(c->vk, layer, c->sel[i]) : gpu_resident(c->gpu, layer, c->sel[i]);
+            c->on_gpu[i] = vk ? ng < VK_MOE_MAX && vk_expert_resident(c->vk, layer, c->sel[i]) : gpu_resident(c->gpu, layer, c->sel[i]);
             if (c->on_gpu[i]) {
                 c->ga_e[ng] = c->sel[i];
                 c->ga_t[ng] = i / K;

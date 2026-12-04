@@ -3150,7 +3150,9 @@ int vk_moe_begin(Vulkan *v, int layer, const int *a_expert, const int *a_tok, co
     if (!p || n < 1 || n > XP_MAX_A) return 0;
     VDense *t = v->dense;
     v->ln = &v->lanes[1];   /* lane 0 stays free for the next layer, recorded while this runs */
-    if (!wait_gpu(v)) {
+    int *nk = (int *)calloc((size_t)t->cur_n, sizeof(int));   /* each token's assignments so far */
+    if (!nk || !wait_gpu(v)) {
+        free(nk);
         v->ln = &v->lanes[0];
         v->broken = 1;
         return 0;
@@ -3168,7 +3170,6 @@ int vk_moe_begin(Vulkan *v, int layer, const int *a_expert, const int *a_tok, co
     uint32_t *tab = (uint32_t *)p->tab.map;   /* [gate, up, down][XP_ROWS][matrix offset, input row] */
     const int K = t->m->n_expert_used;
     uint32_t *ct = (uint32_t *)(t->in.map + t->in_c);   /* the sum: [token][K] (row, weight) */
-    int nk[XP_MAX_A] = {0};
     for (int i = 0; i < t->cur_n * K; i++) ct[2 * i] = NONE_OFF;
     for (int i = 0; i < n; i++) {
         const int slot = p->slot_of[(size_t)layer * p->E + a_expert[i]], b = slot / p->per_buf, r = rb[b] + fill[b]++;
@@ -3181,6 +3182,7 @@ int vk_moe_begin(Vulkan *v, int layer, const int *a_expert, const int *a_tok, co
             tab[2 * (k * XP_ROWS + r) + 1] = k < 2 ? (uint32_t)(t->cur_t0 + a_tok[i]) : (uint32_t)r;
         }
     }
+    free(nk);
     for (int b = 0; b < nbufs && ok; b++) {
         if (!cnt[b]) continue;
         const Bind w = {&p->bufs[b], 0}, in = {&t->scratch, t->o_hq};
@@ -3220,7 +3222,9 @@ int vk_ik_moe_begin(Vulkan *v, int layer, const int *a_expert, const int *a_tok,
     VDense *t = v->dense;
     const Model *m = t->m;
     v->ln = &v->lanes[1];
-    if (!wait_gpu(v)) {
+    int *nk = (int *)calloc((size_t)t->cur_n, sizeof(int));   /* each token's assignments so far */
+    if (!nk || !wait_gpu(v)) {
+        free(nk);
         v->ln = &v->lanes[0];
         v->broken = 1;
         return 0;
@@ -3229,7 +3233,7 @@ int vk_ik_moe_begin(Vulkan *v, int layer, const int *a_expert, const int *a_tok,
     const int nbufs = (p->n_slots + p->per_buf - 1) / p->per_buf, K = m->n_expert_used;
     const size_t nbq = (size_t)(D / QK_K) * Q8_BYTES, nbf = (size_t)(FP / QK_K) * Q8_BYTES;
     v->tag = "experts";
-    int cnt[8] = {0}, rb[9], fill[8] = {0}, nk[XP_MAX_A] = {0};
+    int cnt[8] = {0}, rb[9], fill[8] = {0};
     for (int i = 0; i < n; i++) cnt[p->slot_of[(size_t)layer * p->E + a_expert[i]] / p->per_buf]++;
     rb[0] = 0;
     for (int b = 0; b < nbufs; b++) rb[b + 1] = (rb[b] + cnt[b] + XP_PAD - 1) / XP_PAD * XP_PAD;
@@ -3249,6 +3253,7 @@ int vk_ik_moe_begin(Vulkan *v, int layer, const int *a_expert, const int *a_tok,
             tab[2 * (k * XP_ROWS + r) + 1] = k == 0 ? (uint32_t)(t->cur_t0 + tk) : (uint32_t)r;
         }
     }
+    free(nk);
     int ok = 1;
     for (int b = 0; b < nbufs && ok; b++) {
         if (!cnt[b]) continue;

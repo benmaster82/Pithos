@@ -1496,6 +1496,19 @@ static int real_main(int argc, char **argv) {
             printf("   page fault/token: %.0f | working set %.2f GB\n", (double)(pf1 - pf0) / (ntg ? ntg : 1),
                    rss1 / 1073741824.0);
         }
+        Stats gen_stats = *ctx_stats(ctx);
+        if (npp > 0 && ntg > 0 && ctx_lost(ctx) == lost0) {
+            /* the prompt again, as a chat's next turn: the generation filled the VRAM expert cache */
+            ctx_reset(ctx);
+            memset(ctx_stats(ctx), 0, sizeof(Stats));
+            tb = time_sec();
+            ctx_forward(ctx, ids, npp);
+            const double tpp = time_sec() - tb;
+            if (ctx_lost(ctx) == lost0)
+                printf("pp%d (after the generation): %.2f tok/s (%.2f s) | experts on the GPU: %.1f per token\n", npp, npp / tpp,
+                       tpp, (double)ctx_stats(ctx)->gpu_experts / npp);
+        }
+        *ctx_stats(ctx) = gen_stats;
         if (ctx_lost(ctx) != lost0) {
             fprintf(stderr, "benchmark aborted: the GPU failed\n");
             status = 1;
