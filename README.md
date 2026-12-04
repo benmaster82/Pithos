@@ -433,7 +433,7 @@ are read from the table on disk by the CPU and sent with each pass.
 | **Pithos, Vulkan (default here)** | **52.3 tok/s** | **18.3 tok/s** |
 
 The tokenizer gives the same ids as llama.cpp, and the perplexity matches llama.cpp b12977: 1.2347
-(Vulkan 1.2352) against 1.2368 on the license text in 512-token chunks; 3.1678 against 3.1568 on this
+(Vulkan 1.2330) against 1.2368 on the license text in 512-token chunks; 3.1678 against 3.1568 on this
 README in chunks of 2,304 tokens, where the sparse attention works past 2,048 (3.1753 with dense
 attention; the first chunk on Vulkan 4.3712, on the CPU 4.3692).
 
