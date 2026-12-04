@@ -153,7 +153,7 @@ Three models are validated, and Qwen3.6, Inkling 2 Mini and Qwen4 are experiment
 | [LFM3-1.7B](#lfm3-17b-small-and-fast) (dense) | 1.0 GiB | 4 GB | modest hardware, the fastest with a GPU (the whole model in VRAM), the Xbox One |
 | [Qwen3.6-35B-A3B](#qwen36-35b-a3b-experimental) (MoE, experimental) | 19.1 GiB | 16 GB | the largest; it runs from disk when it does not fit in RAM, best with a GPU |
 | [Inkling 2 Mini](#inkling-2-mini-experimental) (looped MoE, experimental) | 10.9 GiB | 16 GB | strong at coding and agents for its size; each token runs 48 layers |
-| [Qwen4-35B-A3B](#qwen4-35b-a3b-experimental) (MoE, experimental, CPU only) | 21.8 GiB in two files | 16 GB | the newest Qwen; 11 of its 21.8 GiB are an n-gram table read a few rows per token |
+| [Qwen4-35B-A3B](#qwen4-35b-a3b-experimental) (MoE, experimental, CPU) | 21.8 GiB in two files | 16 GB | the newest Qwen; 11 of its 21.8 GiB are an n-gram table read a few rows per token |
 
 For speech, [LFM3-Audio-2B](#lfm3-audio-2b-speech-input-and-output-experimental) (experimental,
 1.2 GiB with its audio projector, 4 GB of RAM) transcribes, translates, speaks and holds voice
@@ -420,9 +420,13 @@ adds three things Pithos implements:
 - **sparse attention**: past 2,048 tokens of context, each attention layer reads only the 512 blocks
   of 4 positions its indexer scores best, plus the token's own incomplete block.
 
-For now it runs on the CPU only. The tokenizer gives the same ids as llama.cpp, and the perplexity on
-the license text with 512-token chunks is 1.2347 (llama.cpp b12977: 1.2368). On the reference laptop
-it reads prompts at about 9 tok/s and generates at 5–6 tok/s, with part of the model read from disk.
+It runs on the CPU: with `--gpu vulkan` the dense matmuls of prompts go to the GPU, which on the
+reference laptop is not faster (the experts take most of the time), so `--gpu auto` leaves it off. The
+tokenizer gives the same ids as llama.cpp, and the perplexity matches llama.cpp b12977: 1.2347 against
+1.2368 on the license text in 512-token chunks, 3.1678 against 3.1568 on this README in chunks of 2,304
+tokens, where the sparse attention works past 2,048 (3.1753 with dense attention). On the reference
+laptop it reads prompts at about 12 tok/s and generates at about 5 tok/s, with part of the model read
+from disk.
 
 | | |
 |---|---|

@@ -1176,7 +1176,7 @@ void ctx_free(Context *c) {
 }
 
 void ctx_set_gpu(Context *c, struct Gpu *g) {
-    if (c->m->hc) g = NULL;     /* Qwen4: CPU only for now */
+    if (c->m->hc) g = NULL;     /* Qwen4: Vulkan only */
     c->gpu = g;
     const char *env = getenv("PITHOS_GPU_DENSE");
     c->gpu_dense = g && gpu_dense_on(g) && !(env && env[0] == '0');
@@ -1199,11 +1199,16 @@ int ctx_set_dx(Context *c, struct Dx *d, char *info, int infolen) {
 }
 
 int ctx_set_vk(Context *c, struct Vulkan *v, char *info, int infolen) {
-    if (c->m->hc) v = NULL;
     c->vk = v;
     const char *env = getenv("PITHOS_VK_MIN"), *dense = getenv("PITHOS_VK_DENSE"), *chunks = getenv("PITHOS_VK_CHUNKS");
     c->vk_min = env && atoi(env) > 0 ? atoi(env) : DX_MIN_TOKENS;
     info[0] = 0;
+    if (c->m->hc) {   /* Qwen4: the dense matmuls of prompt chunks on the GPU, the rest on the CPU */
+        c->vk_min = env && atoi(env) > 0 ? atoi(env) : 8;
+        c->vk_dense = c->vk_chunks = c->vk_exp = 0;
+        snprintf(info, (size_t)infolen, "the dense matmuls of prompts (%d tokens or more), experts and single tokens on the CPU", c->vk_min);
+        return 0;
+    }
     c->vk_dense = v && !c->gpu_dense && !c->dx_dense && !(dense && dense[0] == '0') &&
                   vk_dense_init(v, c->m, c->n_ctx, c->n_batch, info, infolen);
     c->vk_chunks = c->vk_dense && !(chunks && chunks[0] == '0');   /* =0: prompts through the matmuls only */
@@ -1697,7 +1702,9 @@ static void qsa_select(Context *c, const Layer *L, int n) {
         }
     }
     const int nv = (c->pos + n) / kp;
-    if (nv <= m->qsa_topk / kp) { memset(c->qseln, 0, sizeof(int) * (size_t)n); return; }
+    static int dense = -1;   /* PITHOS_QSA_DENSE=1: every position (debugging: the dense reference) */
+    if (dense < 0) dense = getenv("PITHOS_QSA_DENSE") && atoi(getenv("PITHOS_QSA_DENSE")) > 0;
+    if (dense || nv <= m->qsa_topk / kp) { memset(c->qseln, 0, sizeof(int) * (size_t)n); return; }
     float *keys = c->ixp + (size_t)qi * (c->n_ctx / kp + 1) * id;
     for (int b = c->ixv[qi]; b < nv; b++) qsa_block_key(c, L, qi, b, keys + (size_t)b * id);
     c->ixv[qi] = nv;
@@ -1716,12 +1723,14 @@ static void attention_block(Context *c, const Layer *L, int n) {
     job_add_q(c, &L->wk, NULL, c->hq, nbd, n, c->big + qd, qkvw);
     job_add_q(c, &L->wv, NULL, c->hq, nbd, n, c->big + qd + kvd, qkvw);
     if (L->attn_gate.data) job_add_q(c, &L->attn_gate, NULL, c->hq, nbd, n, c->gate, m->n_head);
-    if (L->idx_q.data) {   /* Qwen4's indexer reads the same input */
+    job_run(c, CAT_ATTN);
+    if (L->idx_q.data) {   /* Qwen4's indexer reads the same input (F32: a batch of its own, on the CPU) */
+        job_clear(c);
         job_add_f(c, &L->idx_q, c->h, D, n, c->ixq, L->idx_q.rows);
         job_add_f(c, &L->idx_k, c->h, D, n, c->ixk, L->idx_k.rows);
+        job_run(c, CAT_ATTN);
+        qsa_select(c, L, n);
     }
-    job_run(c, CAT_ATTN);
-    if (L->idx_q.data) qsa_select(c, L, n);
 
     double t0 = time_sec();
     if (L->attn_gate.data)

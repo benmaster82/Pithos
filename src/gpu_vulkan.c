@@ -1174,10 +1174,13 @@ Vulkan *vk_create(const Model *m, int device, char *info, int infolen) {
         const Layer *L = &m->layers[l];
         const Mat *ws[] = {&L->in_proj, &L->out_proj, &L->wq, &L->wk, &L->wv, &L->wo, &L->attn_gate,
                            &L->w_gate, &L->w_up, &L->w_down, &L->ssm_qkv, &L->ssm_z, &L->ssm_alpha,
-                           &L->ssm_beta, &L->ssm_out, &L->sh_gate, &L->sh_up, &L->sh_down, &L->ik_rel, &L->ik_gate};
-        for (size_t i = 0; i < sizeof(ws) / sizeof(ws[0]); i++) add_mat(v, ws[i], &cap, m->ik);
+                           &L->ssm_beta, &L->ssm_out, &L->sh_gate, &L->sh_up, &L->sh_down, &L->ik_rel, &L->ik_gate,
+                           &L->hc_attn_di, &L->hc_attn_up, &L->hc_ffn_di, &L->hc_ffn_up};
+        for (size_t i = 0; i < sizeof(ws) / sizeof(ws[0]); i++) add_mat(v, ws[i], &cap, m->ik || m->hc);
     }
-    add_mat(v, &m->output, &cap, m->ik);
+    add_mat(v, &m->output, &cap, m->ik || m->hc);
+    add_mat(v, &m->hc_head_down, &cap, 1);
+    add_mat(v, &m->hc_head_up, &cap, 1);
     if (!v->nmats) {
         snprintf(info, (size_t)infolen, "no Q4_K / Q6_K / Q8_0 dense weights in this model");
         vk_destroy(v);
