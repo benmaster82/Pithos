@@ -48,6 +48,15 @@ const MODELS = {
     download:'20.5 GB',ram:'16',gpu:'10–13 tok/s',gpuBench:'benchmark 22',cpu:'5–7 tok/s',cpuBench:'benchmark 7.3',
     disk:'At least 21 GB free for the model',diskDetail:'About 20.5 GB to download. Allow extra room for the compiler and, if used, Ubuntu.',
     blurb:'35 billion parameters, about 3 billion active per token, with Gated DeltaNet layers (experimental). The largest: it reasons and calls tools, runs from disk when RAM is short, and is at its best with a GPU.'},
+  qwen4:{id:'qwen4-35b',name:'Qwen4-35B-A3B',file:'Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf',tier:16,role:'The newest Qwen · MoE',tag:'experimental',
+    url:'https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf',
+    hash:'514843cfeff9b3d621db01b91ede4607b8796b2a3ad84a22120914bbc1cfa295',
+    part2:{file:'Qwen4-35B-A3B-UD-IQ2_XXS-00002-of-00002.gguf',download:'11.5 GB',
+      url:'https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00002-of-00002.gguf',
+      hash:'419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4'},
+    download:'23.4 GB',ram:'16',gpu:'~18 tok/s',gpuBench:'benchmark 18.3',cpu:'~6 tok/s',cpuBench:'benchmark 6.0',
+    disk:'At least 24 GB free for the model',diskDetail:'About 23.4 GB to download in two files: the model and its n-gram table. Allow extra room for the compiler and, if used, Ubuntu.',
+    blurb:'Qwen\'s newest model, 35 billion parameters and about 3 billion active (experimental): hyper-connections, n-gram embeddings read from a table on disk, and sparse attention past 2,048 tokens. It reasons and calls tools; best with a GPU.'},
   inkling:{id:'inkling-2-mini',name:'Inkling 2 Mini',file:'Inkling-2-Mini-UD-IQ3_XXS.gguf',tier:16,role:'Looped MoE · coding and agents',tag:'experimental',
     saved:'Inkling-2-Mini-UD-IQ3_XXS.gguf_file',
     url:'https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/8078d149286eec7193795413b9e0643da6d11fa1/Mainline_Support/Inkling-2-Mini-UD-IQ3_XXS.gguf_file',
@@ -82,10 +91,12 @@ const buildGuide = m => ({
         command:'pacman -S mingw-w64-ucrt-x86_64-gcc', context:'MSYS2 UCRT64 · not PowerShell',
         note:'Already have MSYS2 GCC or Visual Studio/Build Tools MSVC? Skip to step 2. WSL2 is not needed.'},
       {title:'Set up Pithos and its model.', label:'02 / PROGRAM + MODEL',
-        description:`<p><strong>1.</strong> Download and extract the project ZIP. Open <strong>Pithos-main</strong>, type <code>powershell</code> in the address bar, and press Enter.</p><p><strong>2.</strong> Run the commands below. Then download the model${m.saved?`, rename <strong>${m.saved}</strong> to <strong>${m.file}</strong>,`:''} and move <strong>${m.file}</strong>${m.projector?` and its ${m.projector.kind} projector <strong>${m.projector.file}</strong>`:''} into the <strong>models</strong> folder you just created.</p>`,
+        description:`<p><strong>1.</strong> Download and extract the project ZIP. Open <strong>Pithos-main</strong>, type <code>powershell</code> in the address bar, and press Enter.</p><p><strong>2.</strong> Run the commands below. Then download the model${m.saved?`, rename <strong>${m.saved}</strong> to <strong>${m.file}</strong>,`:''} and move <strong>${m.file}</strong>${m.projector?` and its ${m.projector.kind} projector <strong>${m.projector.file}</strong>`:''}${m.part2?` and its second file <strong>${m.part2.file}</strong>`:''} into the <strong>models</strong> folder you just created.</p>`,
         command:'.\\build.cmd\nNew-Item -ItemType Directory -Force models', context:'PowerShell · inside Pithos-main',
-        actions:[{url:`${REPO}/archive/refs/heads/main.zip`,label:'Project · ZIP'},{url:m.url,label:`Model · about ${m.projector?'1.1 GB':m.download}`},
-          ...(m.projector?[{url:m.projector.url,label:`${m.projector.kind==='audio'?'Audio':'Vision'} projector · ${m.projector.download}`}]:[])],
+        actions:[{url:`${REPO}/archive/refs/heads/main.zip`,label:'Project · ZIP'},
+          {url:m.url,label:m.part2?'Model · file 1 · 11.9 GB':`Model · about ${m.projector?'1.1 GB':m.download}`},
+          ...(m.projector?[{url:m.projector.url,label:`${m.projector.kind==='audio'?'Audio':'Vision'} projector · ${m.projector.download}`}]:[]),
+          ...(m.part2?[{url:m.part2.url,label:`Model · file 2 · ${m.part2.download}`}]:[])],
         note:'Wait for “ok: build\\pithos.exe”. Use the exact GGUF model listed here; other files may not be compatible. The download can take a while.', checkHash:true},
       {title:'Open your first chat.', label:'03 / ALMOST THERE',
         description:'<p>Stay in the project folder in PowerShell. Start Pithos with this command and <strong>keep the terminal open</strong>.</p><p>When the server is ready, open the local address below in your browser.</p>',
@@ -143,9 +154,9 @@ try {
 let activeMode='browser';
 const saveState=()=>{try{localStorage.setItem('pithos-guide-v1',JSON.stringify(state));}catch{}};
 
-// The SHA-256 check of the downloaded files (the model, and the audio projector if it has one)
+// The SHA-256 check of the downloaded files (the model, its projector or its second file if it has one)
 const hashCheck = m => {
-  const files=[m,...(m.projector?[m.projector]:[])];
+  const files=[m,...(m.projector?[m.projector]:[]),...(m.part2?[m.part2]:[])];
   const command=files.map(f=>`(Get-FileHash .\\models\\${f.file} -Algorithm SHA256).Hash`).join('\n');
   const expected=files.map(f=>`<code>${f.hash.toUpperCase()}</code>`).join('');
   return `<details class="model-check"><summary>How to verify the downloaded ${files.length>1?'files':'model'}</summary><p>Run ${files.length>1?'these commands':'this command'} from the project folder. The result must match the expected ${files.length>1?'values, in the same order':'value'} below.</p>${commandBlock(command,'PowerShell','hash-code')}<p>Expected SHA-256:</p>${expected}</details>`;

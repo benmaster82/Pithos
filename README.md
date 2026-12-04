@@ -445,7 +445,8 @@ attention; the first chunk on Vulkan 4.3712, on the CPU 4.3692).
 | SHA-256 | `514843cfeff9b3d621db01b91ede4607b8796b2a3ad84a22120914bbc1cfa295`, `419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4` |
 | License | Apache 2.0 (see the model card) |
 
-Keep the two files in the same folder and pass the first one with `-m`:
+On Linux, `bash build.sh --download-model=qwen4-35b` downloads and checks both files. Keep the two
+files in the same folder and pass the first one with `-m`:
 
 ```
 build/pithos -m models/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf -i
@@ -664,6 +665,7 @@ bash build.sh --download-model=lfm2.5-8b              # the 8B MoE instead (4.8 
 bash build.sh --download-model=lfm3-1.7b              # the small model instead (1.0 GiB)
 bash build.sh --download-model=lfm3-1.7b,lfm2.5-24b   # two of them
 bash build.sh --download-model=lfm3-audio-2b          # the speech model and its audio projector (1.2 GiB)
+bash build.sh --download-model=qwen4-35b              # Qwen4, its two files (21.8 GiB)
 bash build.sh --no-install       # build without installing anything (offline/CI)
 bash build.sh --yes --test       # allow missing-package installation without prompting
 bash build.sh --native --jobs 4  # optimize for this CPU; not for distributing binaries
@@ -684,8 +686,9 @@ Use `bash build.sh --download-model` (or combine it with `--test`) to fetch the
 listed by `--list-models`. The list lives in **`models.tsv`**: one line per model with its
 file name, exact size, SHA-256, a revision-pinned https URL and a status (`validated` models
 were checked against a reference; `experimental` ones are only downloaded when named).
-Adding a model is one line there; a model's projector is the line `ID.mmproj` after it, and it
-is downloaded with the model. For every model the script pins the Hugging Face revision,
+Adding a model is one line there; a model's projector is the line `ID.mmproj` after it, and the
+other files of a model split in several are the lines `ID.part2`, `ID.part3`...; they are downloaded
+with the model. For every model the script pins the Hugging Face revision,
 checks free disk space, resumes interrupted transfers in a `.gguf.part` file, and
 verifies the exact size and SHA-256 before renaming it to `.gguf`. An existing valid
 model is verified and reused; an invalid existing model is preserved and reported

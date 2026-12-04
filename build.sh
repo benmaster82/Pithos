@@ -100,8 +100,8 @@ load_catalog() {
         for ((i = 0; i < ${#cat_id[@]}; i++)); do
             [[ ${cat_id[i]} != "$id" && ${cat_file[i]} != "$file" ]] || die "models.tsv line $n: duplicate id or file name."
         done
-        if [[ $id == *.mmproj ]]; then
-            [[ $(model_index "${id%.mmproj}") -ge 0 ]] || die "models.tsv line $n: the projector $id comes after its model ${id%.mmproj}."
+        if [[ $id == *.mmproj || $id =~ \.part[2-9]$ ]]; then
+            [[ $(model_index "${id%.*}") -ge 0 ]] || die "models.tsv line $n: $id comes after its model ${id%.*}."
         elif ((default_model < 0)) && [[ $status == validated ]]; then default_model=${#cat_id[@]}; fi
         cat_id+=("$id") cat_file+=("$file") cat_bytes+=("$bytes") cat_sha+=("$sha")
         cat_status+=("$status") cat_ram+=("$ram") cat_url+=("$url") cat_desc+=("$desc")
@@ -154,9 +154,12 @@ if ((list_models || download_model)); then
                 index=$(model_index "$want")
                 ((index >= 0)) || option_error "Unknown model: $want. Run bash build.sh --list-models."
                 [[ " ${selected[*]} " == *" $index "* ]] || selected+=("$index")
-                # the model's projector (ID.mmproj: the audio part of LFM3-Audio) comes along
-                index=$(model_index "$want.mmproj")
-                ((index < 0)) || [[ " ${selected[*]} " == *" $index "* ]] || selected+=("$index")
+                # the model's projector (ID.mmproj: the audio part of LFM3-Audio) and the other
+                # files of a split model (ID.part2...) come along
+                for part in mmproj part2 part3 part4 part5 part6 part7 part8 part9; do
+                    index=$(model_index "$want.$part")
+                    ((index < 0)) || [[ " ${selected[*]} " == *" $index "* ]] || selected+=("$index")
+                done
             done
             ((${#selected[@]})) || option_error '--download-model= needs model ids (see --list-models).'
         fi
@@ -386,7 +389,7 @@ print_run_hints() {
     if [[ -f $catalog ]]; then
         load_catalog
         for ((i = 0; i < ${#cat_id[@]}; i++)); do
-            [[ -f $repo/models/${cat_file[i]} && ${cat_id[i]} != *.mmproj ]] || continue
+            [[ -f $repo/models/${cat_file[i]} && ${cat_id[i]} != *.mmproj && ! ${cat_id[i]} =~ \.part[2-9]$ ]] || continue
             if ((found == 0)); then printf '\nTo start, from the Pithos folder:\n'; fi
             found=1
             if ((i == default_model)); then
