@@ -507,7 +507,7 @@ last positions, so the KV cache takes about 32 KB per token.
 | UD-IQ3_XXS | **28–28.4 / 9.9** | 14.1–14.2 / 4.7 | 5.5–6.1 / 4.0–4.6 |
 | UD-IQ4_XS | 7.0 / 8.9–9.3 | 5.6–7.2 / 4.3–4.6 | 5.2 / 2.9 |
 | UD-Q4_K_M | 6.0 / 8.1–8.4 | 5.1–7.1 / 3.9–4.2 | 2.9–5.0 / 3.2 |
-| UD-IQ1_M | 30.6–31.1 / 10.5–10.6 | 15.7–15.8 / 5.6–5.8 | 29.6 / 7.0 |
+| UD-IQ1_M | 30.6–31.1 / 10.4–10.6 | 15.7–15.8 / 5.4–5.8 | 29.6 / 7.0 |
 
 Pithos: UD-IQ3_XXS and UD-IQ1_M with v0.9.3, `--bench 512,128`, two runs each started with the GPU
 below 48 °C (2026-12-05); the 4-bit files a 249-token prompt, then 128 tokens; llama.cpp:

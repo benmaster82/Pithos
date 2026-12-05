@@ -68,7 +68,7 @@ const MODELS = {
     saved:'Inkling-2-Mini-UD-IQ1_M.gguf_file',
     url:'https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/8078d149286eec7193795413b9e0643da6d11fa1/Mainline_Support/Inkling-2-Mini-UD-IQ1_M.gguf_file',
     hash:'af7b45e1c0097fb2602d4c69abf72a009cad78e54201da2265853f5ef11a514a',
-    download:'8.0 GB',ram:'12',gpu:'~10.5 tok/s',cpu:'~5.7 tok/s',
+    download:'8.0 GB',ram:'12',gpu:'~10.5 tok/s',cpu:'~5.6 tok/s',
     disk:'At least 9 GB free for the model',diskDetail:'About 8.0 GB to download. Allow extra room for the compiler and, if used, Ubuntu.',
     blurb:'Inkling 2 Mini in Unsloth\'s smallest file, 1–2 bits per weight (experimental): it fits in 12 GB of RAM and is a little faster than the 3-bit file, at a lower quality.'}
 };
