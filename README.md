@@ -388,14 +388,15 @@ the experts of the other.
 | Qwen3.6-35B-A3B on the reference laptop (6-core CPU, 16 GB, 4 GB laptop GPU), `--bench 512,128`, warm | Prompt | Generation |
 |---|---:|---:|
 | llama.cpp b12179, CPU only | 8.1 tok/s | 4.4 tok/s |
-| Pithos, CPU only (`--gpu off`) | 12–17 tok/s | 8.5 tok/s |
+| Pithos, CPU only (`--gpu off`) | 16–17 tok/s | 8.4–8.5 tok/s |
 | llama.cpp, Vulkan, every routed expert on the CPU (`-ngl 99 -ncmoe 40`) | 28.9 tok/s | 11.8 tok/s |
 | llama.cpp, Vulkan, the experts of 2 layers in VRAM (`-ngl 99 -ncmoe 38`) | 25.5 tok/s | 12.5 tok/s |
-| **Pithos, Vulkan (default here)** | **64–79 tok/s** | **22–22.5 tok/s** (24–25 after a short prompt) |
+| **Pithos, Vulkan (default here)** | **90–102 tok/s** | **22–22.5 tok/s** (24–25 after a short prompt) |
 
-Pithos: v0.9.3, two or three runs each started with the GPU below 48 °C (2026-12-05). The model does
-not fit in 16 GB of RAM, so the prompt moves with the experts the disk cache holds (64–116 tok/s in
-the same session, with v0.9.2 too).
+Pithos: v0.9.3, three to six runs each started with the GPU below 48 °C (2026-12-05). The model does
+not fit in 16 GB of RAM, so the prompt moves with the experts the disk cache holds: 90–102 tok/s when
+the pass reads about 0.4 GB from disk (`--bench 512,8`), 56–79 after 128 generated tokens have pushed
+more experts out of RAM; v0.9.2 is the same. On the CPU each pass reads about 4.8 GB.
 
 The first run reads the experts from disk: 18 tok/s of prompt and 13 of generation with the GPU. The
 tool definitions of the agent and of the web UI (about 4,000 tokens) are read once, then reused from
@@ -580,9 +581,9 @@ discrete NVIDIA GPU the whole pass runs on Vulkan, the vision encoder too:
 
 | d1-2B on the reference laptop | Vulkan (default here) | CPU only (`--gpu off`) |
 |---|---:|---:|
-| 9 questions over a 421-token text | 1.2 s | 3.7–3.8 s |
-| 6 questions over a 1,305-token JSON state | 4.0 s | 12.2–12.6 s |
-| a 640 x 480 picture and one question | 2.5 s | 7.7–7.9 s |
+| 9 questions over a 421-token text | 1.3 s | 3.7–3.8 s |
+| 6 questions over a 1,305-token JSON state | 3.9–4.0 s | 12.2–12.6 s |
+| a 640 x 480 picture and one question | 2.4 s | 7.7–7.9 s |
 
 Validated against Liquid's own Python code (bf16) and llama.cpp b12179: the same tokens for every
 request (text, JSON, special tokens in the text, pictures); the same answers for every question except

@@ -39,7 +39,7 @@ const MODELS = {
       url:'https://huggingface.co/LiquidAI/d1-2B-GGUF/resolve/4a181094d1b6addfaa3a0956f78e7ab2aa406a0c/mmproj-d1-2B-F16.gguf',
       hash:'c54d0c0cc66c7e5b6b516204cab556e41d1da9e9cd970245a57d7b509af68ab3'},
     page:'/decide',pageNote:' Ask questions on http://127.0.0.1:8080/decide; a decision model does not chat.',
-    download:'1.5 GB',ram:'4',gpu:'1.2 s',gpuBench:'9 questions, 421 tokens',cpu:'3.8 s',cpuBench:'the same request',
+    download:'1.5 GB',ram:'4',gpu:'1.3 s',gpuBench:'9 questions, 421 tokens',cpu:'3.8 s',cpuBench:'the same request',
     disk:'At least 2 GB free for the model',diskDetail:'About 1.5 GB to download: the model and its vision projector. Allow extra room for the compiler and, if used, Ubuntu.',
     blurb:'A decision model, not a chat (experimental): it reads a text, a JSON record or a photo and answers typed questions in one pass, each with the probability of every answer. Try it on the /decide page.'},
   qwen:{id:'qwen3.6-35b',name:'Qwen3.6-35B-A3B',file:'Qwen3.6-35B-A3B-Q4_K_M.gguf',tier:16,role:'The largest · MoE',tag:'experimental',
