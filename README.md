@@ -388,7 +388,7 @@ the experts of the other.
 | Qwen3.6-35B-A3B on the reference laptop (6-core CPU, 16 GB, 4 GB laptop GPU), `--bench 512,128`, warm | Prompt | Generation |
 |---|---:|---:|
 | llama.cpp b12179, CPU only | 8.1 tok/s | 4.4 tok/s |
-| Pithos, CPU only (`--gpu off`) | 16–17 tok/s | 8.4–8.5 tok/s |
+| Pithos, CPU only (`--gpu off`) | 16–17 tok/s | 8.1–8.5 tok/s |
 | llama.cpp, Vulkan, every routed expert on the CPU (`-ngl 99 -ncmoe 40`) | 28.9 tok/s | 11.8 tok/s |
 | llama.cpp, Vulkan, the experts of 2 layers in VRAM (`-ngl 99 -ncmoe 38`) | 25.5 tok/s | 12.5 tok/s |
 | **Pithos, Vulkan (default here)** | **90–102 tok/s** | **22–22.5 tok/s** (24–25 after a short prompt) |
