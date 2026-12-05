@@ -1,7 +1,7 @@
 Pithos is a dependency-free C engine that runs Liquid AI's LFM2.5-24B-A2B, LFM2.5-8B-A1B, LFM3-1.7B,
 LFM3-Audio-2B and d1-2B, and Qwen3.6-35B-A3B, Qwen4-35B-A3B and Inkling 2 Mini (experimental),
 locally, with a terminal chat, the Pandora web chat, an OpenAI-compatible server and a terminal agent.
-This release reads prompts faster, most of all with Qwen4 and Qwen3.6.
+This release reads prompts faster, most of all with Qwen4.
 
 ## Downloads
 
@@ -34,20 +34,24 @@ left over, but a prompt batch sent all its experts to the CPU. Now the GPU compu
 while the CPU computes the others, as it already did while generating. The cache fills while the
 model writes, so a chat's later prompts are the fastest.
 
-Prompt speed on a 6-core laptop with 16 GB of RAM and a 4 GB laptop GPU, measured alternating with
-v0.9.2 (the laptop's speed varies with its temperature):
+Measured on a 6-core laptop with 16 GB of RAM and a 4 GB laptop GPU, `--bench 512,128`, alternating
+v0.9.2 and v0.9.3, each run started with the GPU below 48 °C and the CPU cooled down:
 
-| Prompt, 256 tokens | v0.9.2 | v0.9.3 |
+| | v0.9.2 | v0.9.3 |
 |---|---:|---:|
-| Qwen4-35B-A3B, CPU only | 14.9 tok/s | 30.0 tok/s |
-| Qwen4-35B-A3B, Vulkan | 42.5 tok/s | 53 tok/s (61 with the expert cache filled) |
-| Qwen3.6-35B-A3B, CPU only | 7.6 tok/s | 15.5 tok/s |
-| LFM2.5-24B-A2B, CPU only | 53 tok/s | 56-60 tok/s |
-| LFM3-1.7B, CPU only | 68.5 tok/s | 74.7 tok/s |
+| Qwen4-35B-A3B, CPU only: prompt / generation | 13.8-14.9 / 7.0 tok/s | 28.7-28.8 / 7.6 tok/s |
+| Qwen4-35B-A3B, Vulkan: prompt | 56-58 tok/s | 64.5-65.4 tok/s |
+| Qwen4-35B-A3B, Vulkan: prompt after the generation | 47-48 tok/s | 67-68 tok/s |
+| LFM2.5-8B-A1B, OpenCL: prompt | 284-293 tok/s | 306-315 tok/s |
+| LFM2.5-24B-A2B, OpenCL: prompt | 131-146 tok/s | 136-163 tok/s |
+| Qwen3.6-35B-A3B, CPU only: generation | 7.7-7.9 tok/s | 8.5 tok/s |
+| d1-2B, CPU only: 9 questions over 421 tokens | 4.0 s | 3.7-3.8 s |
+| LFM3-Audio-2B: speech, Vulkan / CPU only | 3.45x / 1.41x real time | 3.74x / 1.47x real time |
 
-Generation speed does not change. With Qwen4 on the same laptop and in the same conditions,
-llama.cpp b12977 read a 512-token prompt at 45-50 tok/s with two layers of experts in VRAM
-(`-ncmoe 38`), and Pithos at 54-65 tok/s; Pithos generated at 13-19 tok/s, llama.cpp at 9-10.
+The other speeds are the same within the noise: LFM3-1.7B, Inkling 2 Mini, Qwen3.6's prompt (it
+moves with the experts the disk cache holds) and the generation with a GPU. With Qwen4 on the same
+laptop, alternated in the same conditions, llama.cpp b12977 read a 512-token prompt at 45-50 tok/s
+with two layers of experts in VRAM (`-ncmoe 38`) and generated at 9-10 tok/s.
 
 **Other changes.**
 - A Vulkan prompt pass longer than 256 tokens with experts in VRAM (Qwen4, Inkling) no longer

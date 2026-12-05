@@ -48,8 +48,8 @@ libraries at build time, only the operating system API (Win32 or POSIX). It runs
 Liquid AI's LFM2 / LFM2-MoE / LFM3 architectures and is tuned for `LFM2.5-24B-A2B-Q4_K_M.gguf`
 (24 billion parameters, about 2 billion active per token) on an ordinary laptop. Two smaller models
 are validated too: [LFM2.5-8B-A1B](#lfm25-8b-a1b-the-middle-ground), a mixture of experts that fits
-in 8 GB of RAM (about 22 tokens per second on the CPU alone), and the small
-[LFM3-1.7B](#lfm3-17b-small-and-fast): about 80 tokens per second with the GPU, 20 on the CPU alone.
+in 8 GB of RAM (about 25 tokens per second on the CPU alone), and the small
+[LFM3-1.7B](#lfm3-17b-small-and-fast): about 83 tokens per second with the GPU, 25 on the CPU alone.
 [LFM3-Audio-2B](#lfm3-audio-2b-speech-input-and-output-experimental) (experimental) adds speech: it
 transcribes, translates, speaks and holds voice conversations. Two models of other families run too,
 as experimental: [Qwen3.6-35B-A3B](#qwen36-35b-a3b-experimental), the largest, and
@@ -222,11 +222,14 @@ it for instructions, tool use and multilingual assistants rather than heavy prog
 
 | LFM2.5-8B-A1B on the reference laptop (`--bench`) | Prompt | Generation |
 |---|---:|---:|
-| CPU only (`--cpu`) | 71–73 tok/s | 22.5 tok/s |
-| **OpenCL (default here): 55% of the experts and the dense layers in VRAM, prompt included** | **250–280 tok/s** | **50–56 tok/s** |
+| CPU only (`--cpu`) | 103–108 tok/s | 25.1–25.3 tok/s |
+| **OpenCL (default here): 55% of the experts and the dense layers in VRAM, prompt included** | **306–315 tok/s** | **49–54 tok/s** |
 | OpenCL, with prompt matmuls on Vulkan (`--gpu opencl+vulkan`) | 157 tok/s | 45–54 tok/s |
 | Vulkan (`--gpu vulkan`): dense matmuls only, the experts on the CPU | 79 tok/s | 24 tok/s |
 | Intel UHD Graphics (`--gpu vulkan --gpu-device N`) | 63 tok/s | 7.7 tok/s |
+
+The bold row and the CPU row: v0.9.3, `--bench 512,128`, two runs each started with the GPU below
+48 °C (2026-12-05); the other rows with earlier versions.
 
 llama.cpp b12179 (Vulkan build) on the same laptop: 59 / 17 tok/s on the CPU, 95 / 40 with the
 GTX 1650 and its best setting tried (`-ngl 99 --n-cpu-moe 10`).
@@ -255,21 +258,24 @@ build/pithos -m models/LFM2.5-8B-A1B-Q4_K_M.gguf --server --open
 [LiquidAI/LFM3-1.7B](https://huggingface.co/LiquidAI/LFM3-1.7B) is a 1.7-billion-parameter model
 that fits in 1.1 GB, with the same chat, server, Pandora and terminal agent. With a GPU every layer
 lives in VRAM (1.2 GB with a 8k context) and decoding runs there: about 55 tokens per second on the
-reference laptop (GTX 1650), against about 20 on the CPU alone. With OpenCL the prompt runs on the
+reference laptop (GTX 1650), against about 25 on the CPU alone. With OpenCL the prompt runs on the
 GPU too, at about 240 tokens per second (on GPUs without an int8 dot product in hardware, such as
 Intel's integrated ones, it stays on the CPU). Through Vulkan (Windows and Linux, experimental) or Direct3D 12
 (Windows) the whole forward pass runs on the GPU, which is faster on both counts: about 330 tokens
-per second of prompt, and 82 (Vulkan) or 69 (Direct3D 12) of generation. On a discrete NVIDIA GPU
+per second of prompt, and 83 (Vulkan) or 69 (Direct3D 12) of generation. On a discrete NVIDIA GPU
 Pithos uses Vulkan for this model by default; `--gpu d3d12` or `--gpu opencl` choose the others.
 This is also the model that runs on the [Xbox One](#xbox-one).
 
 | LFM3-1.7B on the reference laptop | Prompt | Generation |
 |---|---:|---:|
-| CPU only (`--cpu`) | 80–100 tok/s | 23 tok/s |
+| CPU only (`--cpu`) | 104–105 tok/s | 25.0–25.6 tok/s |
 | OpenCL (`--gpu opencl`) | 236–245 tok/s | 55 tok/s |
 | OpenCL, with prompt matmuls on Direct3D 12 (`--gpu opencl+d3d12`) | 180–190 tok/s | 56–60 tok/s |
 | Direct3D 12 (`--gpu d3d12`) | 330 tok/s | 69 tok/s |
-| **Vulkan (default here, `--gpu vulkan`; experimental)** | **328 tok/s** | **82 tok/s** |
+| **Vulkan (default here, `--gpu vulkan`; experimental)** | **330–332 tok/s** | **83 tok/s** |
+
+The bold row and the CPU row: v0.9.3, `--bench 512,128`, two runs each started with the GPU below
+48 °C (2026-12-05); the other rows with earlier versions.
 
 ```
 build\pithos.exe -m models\LFM3-1.7B-Q4_K_M.gguf --server --open
@@ -348,7 +354,7 @@ build\pithos.exe -m models\LFM3-Audio-2B-Q4_K_M.gguf --tts "Buongiorno a tutti!"
 
 Each step of the model gives a frame of 12 codes for 80 ms of speech (a small depth decoder picks
 them in three passes), and the codec turns the frames into sound. On the reference laptop speech
-comes out 2.7 times faster than real time with Vulkan (8.9 s of speech in 3.2 s), 1.2 times on the
+comes out 3.7 times faster than real time with Vulkan (7.4 s of speech in 2.0 s), 1.5 times on the
 CPU alone; OpenCL runs the text part of each step on the CPU here, as the speech decoder needs the
 model's hidden state. The voices are those of the model card: `female` (default) and `male`.
 
@@ -382,10 +388,14 @@ the experts of the other.
 | Qwen3.6-35B-A3B on the reference laptop (6-core CPU, 16 GB, 4 GB laptop GPU), `--bench 512,128`, warm | Prompt | Generation |
 |---|---:|---:|
 | llama.cpp b12179, CPU only | 8.1 tok/s | 4.4 tok/s |
-| Pithos, CPU only (`--gpu off`) | 13.6 tok/s | 7.3 tok/s |
+| Pithos, CPU only (`--gpu off`) | 12–17 tok/s | 8.5 tok/s |
 | llama.cpp, Vulkan, every routed expert on the CPU (`-ngl 99 -ncmoe 40`) | 28.9 tok/s | 11.8 tok/s |
 | llama.cpp, Vulkan, the experts of 2 layers in VRAM (`-ngl 99 -ncmoe 38`) | 25.5 tok/s | 12.5 tok/s |
-| **Pithos, Vulkan (default here)** | **82 tok/s** | **22 tok/s** (24–25 after a short prompt) |
+| **Pithos, Vulkan (default here)** | **64–79 tok/s** | **22–22.5 tok/s** (24–25 after a short prompt) |
+
+Pithos: v0.9.3, two or three runs each started with the GPU below 48 °C (2026-12-05). The model does
+not fit in 16 GB of RAM, so the prompt moves with the experts the disk cache holds (64–116 tok/s in
+the same session, with v0.9.2 too).
 
 The first run reads the experts from disk: 18 tok/s of prompt and 13 of generation with the GPU. The
 tool definitions of the agent and of the web UI (about 4,000 tokens) are read once, then reused from
@@ -430,13 +440,14 @@ are read from the table on disk by the CPU and sent with each pass.
 
 | Qwen4-35B-A3B UD-IQ2_XXS on the reference laptop (6-core CPU, 16 GB, 4 GB laptop GPU), `--bench 512,128`, warm | Prompt | Generation |
 |---|---:|---:|
-| Pithos, CPU only (`--gpu off`) | 20.8 tok/s | 6.5 tok/s |
-| Pithos, Vulkan, every routed expert on the CPU (`PITHOS_VK_NOEXP=1`) | 46.1 tok/s | 15.9 tok/s |
-| **Pithos, Vulkan (default here)** | **64.9 tok/s** | **19.4 tok/s** |
+| Pithos, CPU only (`--gpu off`) | 28.7–28.8 tok/s | 7.6 tok/s |
+| Pithos, Vulkan, every routed expert on the CPU (`PITHOS_VK_NOEXP=1`) | 60.5–61.1 tok/s | 17.4 tok/s |
+| **Pithos, Vulkan (default here)** | **64.5–65.4 tok/s** (68 after the generation) | **18.8–19.0 tok/s** |
 
-In v0.9.2 the same rows were 12.0 / 6.0, 45.0 / 14.9 and 52.3 / 18.3. Measured on the same laptop
-in the same conditions, llama.cpp b12977 read the 512-token prompt at 45-50 tok/s with two layers of
-experts in VRAM (`-ncmoe 38`, its best on this GPU) and generated at 9-10 tok/s.
+Two runs each, started with the GPU below 48 °C (2026-12-05). Alternated with them, v0.9.2 gave
+13.8–14.9 / 7.0 on the CPU and 56–58 / 18.8–19.0 with Vulkan (47–48 after the generation). Measured
+on the same laptop, alternated in the same conditions, llama.cpp b12977 read the 512-token prompt
+at 45-50 tok/s with two layers of experts in VRAM (`-ncmoe 38`, its best on this GPU) and generated at 9-10 tok/s.
 
 The tokenizer gives the same ids as llama.cpp, and the perplexity matches llama.cpp b12977: 1.2347
 (Vulkan 1.2330) against 1.2368 on the license text in 512-token chunks; 3.1678 against 3.1568 on this
@@ -492,13 +503,14 @@ last positions, so the KV cache takes about 32 KB per token.
 
 | Inkling 2 Mini on the reference laptop (6-core CPU, 16 GB, 4 GB laptop GPU), warm; prompt / generation, tok/s | Pithos, Vulkan (default here) | Pithos, CPU only (`--gpu off`) | llama.cpp b12670, CUDA, experts on the CPU |
 |---|---:|---:|---:|
-| UD-IQ3_XXS | **17–19 / 9.6–9.7** | 11 / 4.6–5.5 | 5.5–6.1 / 4.0–4.6 |
+| UD-IQ3_XXS | **28–28.4 / 9.9** | 14.1–14.2 / 4.7 | 5.5–6.1 / 4.0–4.6 |
 | UD-IQ4_XS | 7.0 / 8.9–9.3 | 5.6–7.2 / 4.3–4.6 | 5.2 / 2.9 |
 | UD-Q4_K_M | 6.0 / 8.1–8.4 | 5.1–7.1 / 3.9–4.2 | 2.9–5.0 / 3.2 |
-| UD-IQ1_M | 18–20 / 10.0 | 11 / 5.3 | 29.6 / 7.0 |
+| UD-IQ1_M | 30.6–31.1 / 10.5–10.6 | 15.7–15.8 / 5.6–5.8 | 29.6 / 7.0 |
 
-Pithos: a 249-token prompt, then 128 tokens; llama.cpp: `llama-bench` with 256 and 64–128. Each token
-reads about 1.3 GB of experts with the 3-bit file, twice as much as Qwen3.6. The KL divergence is
+Pithos: UD-IQ3_XXS and UD-IQ1_M with v0.9.3, `--bench 512,128`, two runs each started with the GPU
+below 48 °C (2026-12-05); the 4-bit files a 249-token prompt, then 128 tokens; llama.cpp:
+`llama-bench` with 256 and 64–128. Each token reads about 1.3 GB of experts with the 3-bit file, twice as much as Qwen3.6. The KL divergence is
 measured on 3 × 256 tokens of the model license against llama.cpp's own logits; the tokenizer gives
 the same ids as Hugging Face's, and the chat template the same text as the model's own.
 
@@ -568,9 +580,9 @@ discrete NVIDIA GPU the whole pass runs on Vulkan, the vision encoder too:
 
 | d1-2B on the reference laptop | Vulkan (default here) | CPU only (`--gpu off`) |
 |---|---:|---:|
-| 9 questions over a 421-token text | 1.4 s | 4.5 s |
-| 6 questions over a 1,305-token JSON state | 6.2 s | 23 s |
-| a 640 x 480 picture and one question | 2.5 s | 7.9 s |
+| 9 questions over a 421-token text | 1.2 s | 3.7–3.8 s |
+| 6 questions over a 1,305-token JSON state | 4.0 s | 12.2–12.6 s |
+| a 640 x 480 picture and one question | 2.5 s | 7.7–7.9 s |
 
 Validated against Liquid's own Python code (bf16) and llama.cpp b12179: the same tokens for every
 request (text, JSON, special tokens in the text, pictures); the same answers for every question except
@@ -602,7 +614,9 @@ disk.
 
 Since the prompt matmuls and the resident experts of the prompt run on the GPU (OpenCL, since
 v0.6.0), the warm 512-token prompt (`--bench`) went from about 52 to about 100 tok/s on this
-laptop; how much of the model is in RAM moves it a lot.
+laptop, and v0.9.3 reads it at 136–163 tok/s and generates at 25–33 (CPU only: 34–37 and 16.2–16.7;
+four and two runs, started with the GPU below 48 °C, 2026-12-05); how much of the model is in RAM
+moves it a lot.
 
 Numbers move with the memory state and the temperature. On this laptop the CPU and GPU share one
 heatsink, and under combined load the GPU throttles (88 °C measured). The generation runs with dense
