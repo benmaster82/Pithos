@@ -1664,6 +1664,7 @@ for each of the 30 convolution layers.
 |---|---|
 | `PITHOS_COLOR=1` / `0` | colors even when the output is a pipe (e.g. `less -R`) / never |
 | `PITHOS_PF=N` | rows of software prefetch (default 4) |
+| `PITHOS_NO_MMAP=1` | Windows and Xbox: read the model into memory instead of mapping it (done anyway when the system refuses the mapping for lack of memory) |
 | `PITHOS_GPU_PROFILE=1` | GPU kernel timings |
 | `PITHOS_GPU_SYNC=1` | sync after every kernel (debug) |
 | `PITHOS_GPU_NODP4A=1` | force the f32 path |

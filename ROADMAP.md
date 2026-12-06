@@ -190,6 +190,10 @@ page to try it in the browser.
   tool, which one, which language or topic, is the draft answer safe to send.
 
 ## Done
+- v0.9.4: opencode. A ready-made configuration (`opencode/`) with short instructions and four tools
+  off (4,600 prompt tokens instead of 17,000); stored conversations always keep the checkpoint
+  where the first user message starts, so a new agent session reuses the instructions and tools
+  after a restart; on Windows and Xbox a model the system will not map is read into memory.
 - v0.9.3: faster prompts. The per-token work of a prompt batch that ran on one thread (activation
   quantization, attention's norms and rotation, the Gated DeltaNet convolution, Qwen4's
   hyper-connection mixers) uses every core; on Vulkan, Qwen4's prompts use the experts cached in VRAM.
