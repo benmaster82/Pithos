@@ -1,0 +1,21 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "pithos": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Pithos",
+      "options": { "baseURL": "http://127.0.0.1:8080/v1" },
+      "models": {
+        "local": { "name": "Pithos local", "tool_call": true, "limit": { "context": 32768, "output": 4096 } }
+      }
+    }
+  },
+  "model": "pithos/local",
+  "small_model": "pithos/local",
+  "agent": {
+    "build": {
+      "prompt": "{file:./pithos-prompt.txt}",
+      "tools": { "todowrite": false, "task": false, "skill": false, "webfetch": false }
+    }
+  }
+}

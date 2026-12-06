@@ -1286,6 +1286,38 @@ results go straight into the model's context.
 - Do not leave test or debug servers running while secrets are in the environment: some of them
   can read environment variables back to the model.
 
+### Coding agents: opencode
+[opencode](https://opencode.ai) works with the server as it is, through its OpenAI-compatible
+provider: streaming, tool calls and prompt reuse. The folder `opencode/` has a ready-made
+configuration:
+
+1. Start the server with a 32k context: `build\pithos.exe -m MODEL.gguf --server --ctx 32768`.
+   With a reasoning model, `--reasoning low` keeps each step short.
+2. Copy `opencode/opencode.json` and `opencode/pithos-prompt.txt` into your project folder.
+   Change the port in `baseURL` if the server does not use 8080.
+3. Run `opencode` in that folder (or `opencode run "the task"`).
+
+The configuration replaces opencode's own instructions with the short ones in `pithos-prompt.txt`
+and turns off four tools a local model does not need (`todowrite`, `task`, `skill`, `webfetch`).
+The prompt drops from about 17,000 tokens to about 4,600, and the first step of a session takes
+about 2 minutes instead of 7 on a laptop. The rest (reading, editing, `bash`, `glob`, `grep`) stays.
+Later steps only process what is new, and a new session, even after a server restart, reuses the
+instructions and the tools ([Prompt reuse](#prompt-reuse)).
+
+Tested with opencode 1.14.25 on the reference laptop (6-core CPU, 16 GB, 4 GB laptop GPU, Vulkan):
+
+| Model | Task | Result |
+|---|---|---|
+| **[Qwen4-35B-A3B](#qwen4-35b-a3b-experimental)** UD-IQ2_XXS | fix a bug in a function | fixed with opencode's `edit` and checked by running it: 3.5 min |
+| | add a function and its tests (`unittest`), run them | done, 7 tests pass: 2 min |
+| | add a function, after a server restart | done and checked: 1 min (4,551 of 4,584 tokens reused from disk) |
+| [Inkling 2 Mini](#inkling-2-mini-experimental) UD-IQ1_M | fix a bug in a function | fixed through `bash` and `sed` instead of `edit`; the first step took 4 min |
+| LFM2.5-8B-A1B | fix a bug in a function | not fixed: wrong argument names in the tool calls |
+
+Qwen4 is the one to use: it calls the tools correctly, reads before it edits and checks its work.
+Without the configuration, opencode's own instructions work too, only slower (Qwen4: 8.5 min for
+the first task).
+
 ### Prompt reuse
 The model is hybrid. The KV cache of the 10 attention layers can be cut at any point, but the state
 of the 30 convolution layers is recurrent, and going back needs a copy of it (480 KB) taken at that
@@ -1300,9 +1332,9 @@ checkpoint and only processes the rest:
 - **On disk:** conversations are saved to `MODEL.gguf.pithos-cache/` (KV + checkpoints,
   ~20 KB per token) and reloaded when a request continues one. This works after a server restart
   too, and when switching between chats.
-  - A file always keeps the checkpoint at the end of the first message (the system prompt and the
-    tools, shared by every conversation) and the last one, so a new conversation reuses that
-    prefix after a restart too. A request that adds fewer than 64 tokens to a stored conversation
+  - A file always keeps the checkpoint where the first user message starts (after the system
+    prompt and the tools, shared by every conversation of an agent) and the last one, so a new
+    conversation reuses that prefix after a restart too. A request that adds fewer than 64 tokens to a stored conversation
     (such as the agent warm-up) writes no new file.
   - `--cache-mb` sets the budget (default 4 GB); the least recent conversations are deleted first.
   - `--no-cache` keeps reuse in memory only.
