@@ -11,7 +11,7 @@
   <a href="https://github.com/benmaster82/Pithos/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/benmaster82/Pithos?label=release&color=3b82f6"></a>
   <img alt="C11, no dependencies" src="https://img.shields.io/badge/C11-no%20dependencies-7c5cf6">
   <img alt="Windows, Linux, macOS" src="https://img.shields.io/badge/Windows%20%7C%20Linux%20%7C%20macOS-x86--64%20%26%20ARM64-ec5c8c">
-  <img alt="Xbox One in Developer Mode" src="https://img.shields.io/badge/Xbox%20One-Developer%20Mode-107c10">
+  <img alt="Xbox One and Series S in Developer Mode" src="https://img.shields.io/badge/Xbox%20One%20%7C%20Series%20S-Developer%20Mode-107c10">
   <img alt="GPU: OpenCL, Direct3D 12 or Vulkan, optional" src="https://img.shields.io/badge/GPU-OpenCL%20%7C%20Direct3D%2012%20%7C%20Vulkan%2C%20optional-f5a05a">
   <a href="#lfm3-audio-2b-speech-input-and-output-experimental"><img alt="Speech in and out with LFM3-Audio" src="https://img.shields.io/badge/speech-LFM3--Audio%20in%20%26%20out-14b8a6"></a>
   <a href="#d1-2b-decisions-experimental"><img alt="d1-2B decisions (experimental)" src="https://img.shields.io/badge/decisions-d1--2B%20%28experimental%29-0ea5e9"></a>
@@ -29,7 +29,7 @@
   <a href="#results">Results</a> ·
   <a href="#terminal-agent">Terminal agent</a> ·
   <a href="#lfm3-audio-2b-speech-input-and-output-experimental">Speech</a> ·
-  <a href="#xbox-one">Xbox One</a> ·
+  <a href="#xbox-one-and-series-s">Xbox</a> ·
   <a href="#adding-mcp-servers">MCP</a> ·
   <a href="ROADMAP.md">Roadmap</a>
 </p>
@@ -41,7 +41,7 @@
 | **Agents included** | Pandora in the browser, and a terminal agent that runs commands, fixes code and checks its own work |
 | **Hears and speaks** | with LFM3-Audio-2B: transcription and translation in 18 languages, streamed speech (WAV, PCM, MP3) and voice conversations on the `/talk` page ([speech](#lfm3-audio-2b-speech-input-and-output-experimental)) |
 | **Decides** | with d1-2B: typed answers about a text, a JSON record or a photo, each with its probability, in one pass and about a second; try them on the `/decide` page ([d1-2B](#d1-2b-decisions-experimental)) |
-| **Runs on an Xbox One** | an OpenAI-compatible server for your home network, with LFM3-1.7B on the console's GPU: 29.5 tok/s generation, ~140 tok/s prompt; with LFM3-Audio-2B you talk to it through the controller's headset ([Xbox One](#xbox-one)) |
+| **Runs on an Xbox** | an OpenAI-compatible server for your home network, on the console's GPU: on an Xbox One S 29.5 tok/s generation with LFM3-1.7B, on an Xbox Series S (experimental) 64-90 tok/s with LFM3-Audio-2B; you talk to it through the controller's headset ([Xbox One and Series S](#xbox-one-and-series-s)) |
 
 Pithos is an inference engine written from scratch in C11 with **no dependencies**: no external
 libraries at build time, only the operating system API (Win32 or POSIX). It runs GGUF models of
@@ -70,7 +70,7 @@ model). **Pandora** is the agent in the web interface.
   and the same whole forward pass as Direct3D 12, on any GPU with a Vulkan 1.1 driver.
 - One option chooses the GPU backend, `--gpu`; by default (`auto`) Pithos picks the fastest one
   measured for the model ([Choosing the GPU](#choosing-the-gpu)).
-- **An Xbox One app**: the server runs on a console in Developer Mode, with a status and chat screen
+- **An Xbox app** (Xbox One, and Series S experimentally): the server runs on a console in Developer Mode, with a status and chat screen
   on the TV, and with LFM3-Audio-2B a full-screen voice assistant used through the controller's
   headset.
 - Works with models larger than the free RAM (asynchronous read-ahead, expert prediction).
@@ -109,7 +109,7 @@ file back. On Windows PowerShell 5.1 the `&&` it wrote was rewritten automatical
 Both are real sessions with LFM2.5-24B-A2B on the reference laptop (i5-10500H, GTX 1650 4 GB).
 
 **Pithos.X Server** on an Xbox One S: the TV screen while the server runs. More in
-[Xbox One](#xbox-one).
+[Xbox One and Series S](#xbox-one-and-series-s).
 
 <p align="center">
   <img src="docs/xbox-tv.png" width="860" alt="Pithos.X Server running on an Xbox One, as shown on the TV">
@@ -142,7 +142,8 @@ build\pithos.exe --bench                   prompt and generation benchmark
 ```
 
 On Linux / macOS the binary is `build/pithos`, with the same options. For the console, see
-[Xbox One](#xbox-one): the app is built on a Windows PC and installed over the network.
+[Xbox One and Series S](#xbox-one-and-series-s): a ready-made package installs from a browser, or the app is
+built on a Windows PC.
 
 ### Downloading the model
 Three models are validated, and Qwen3.6, Inkling 2 Mini and Qwen4 are experimental. Choose by the memory of your computer:
@@ -264,7 +265,7 @@ Intel's integrated ones, it stays on the CPU). Through Vulkan (Windows and Linux
 (Windows) the whole forward pass runs on the GPU, which is faster on both counts: about 330 tokens
 per second of prompt, and 83 (Vulkan) or 69 (Direct3D 12) of generation. On a discrete NVIDIA GPU
 Pithos uses Vulkan for this model by default; `--gpu d3d12` or `--gpu opencl` choose the others.
-This is also the model that runs on the [Xbox One](#xbox-one).
+This is also the model that runs on the [Xbox](#xbox-one-and-series-s).
 
 | LFM3-1.7B on the reference laptop | Prompt | Generation |
 |---|---:|---:|
@@ -652,7 +653,7 @@ or `ucrt64`), otherwise MSVC (Visual Studio or Build Tools, found automatically)
 forces MSVC. `build.cmd test` (or `build.cmd msvc test`) also builds the tests. The Direct3D 12 backend is always included: `d3d12.dll` is loaded at runtime and the
 shaders are precompiled in `src/kernels_dx.h`, so no extra SDK is needed. The same goes for the
 Vulkan backend (`vulkan-1.dll` on Windows, `libvulkan.so.1` on Linux, shaders in
-`src/kernels_vk.h`). The Xbox app has its own build, described in [Xbox One](#xbox-one).
+`src/kernels_vk.h`). The Xbox app has its own build, described in [Xbox One and Series S](#xbox-one-and-series-s).
 
 ### Linux / WSL
 
@@ -804,20 +805,22 @@ build. The web interface and the GPU kernels are embedded in the executable as g
 (`src/webui_html.h`, `src/kernels_cl.h`), so Python is only needed to regenerate them
 (`tools/embed.py`).
 
-## Xbox One
+## Xbox One and Series S
 
-Pithos runs on an **Xbox One in Developer Mode** as a UWP app, **Pithos.X Server**. The console becomes an
-OpenAI-compatible server for your home network, with Pandora in the browser of any PC or phone, and
-the TV shows the server state and a chat with the model. Tested on an Xbox One S with
-**LFM3-1.7B** and **LFM3-Audio-2B**, one at a time, switched with one command
-([Models for the Xbox](#models-for-the-xbox); the 24B model does not fit in the console's memory). With
+Pithos runs on an **Xbox One or an Xbox Series S in Developer Mode** as a UWP app, **Pithos.X Server**.
+The console becomes an OpenAI-compatible server for your home network, with Pandora in the browser of
+any PC or phone, and the TV shows the server state and a chat with the model. Tested on an Xbox One S
+with **LFM3-1.7B** and **LFM3-Audio-2B**, one at a time, switched with one command
+([Models for the Xbox](#models-for-the-xbox); the 24B model does not fit in the console's memory). On
+an **Xbox Series S** (experimental) a tester ran LFM3-Audio-2B with the whole forward pass on the GPU,
+voice included ([issue #4](https://github.com/benmaster82/Pithos/issues/4)). With
 LFM3-Audio-2B the console also **hears and speaks**: you talk into the headset plugged into the
 controller, and the answer is shown and read aloud, all on the console
 ([Voice and Talk mode](#voice-and-talk-mode)).
 
-**Without building it**: a ready-made, signed package with an install guide that needs only a
-browser is on the [releases page](https://github.com/benmaster82/Pithos/releases/tag/xbox-0.9.3.3)
-(experimental; first tests on an Xbox Series S under way).
+**Without building it**: the ready-made, signed package
+[Pithos.X Server 0.9.3.3](https://github.com/benmaster82/Pithos/releases/tag/xbox-0.9.3.3) installs from a
+browser, with no tools on the PC ([The ready-made package](#the-ready-made-package)).
 
 The TV shows the state, a chat with the model, the addresses to connect to and the server log
 ([screenshot](#screenshots)). Below, **in the browser of a PC on the same network**: Pandora
@@ -838,6 +841,42 @@ served by the console, with an answer generated by the Xbox at 26.6 tokens per s
 The console's CPU (8 AMD Jaguar cores) has no AVX2, so it uses the AVX kernels. In Game mode the
 app gets about 5 GB of RAM and Direct3D 12 on the GPU, which runs the whole forward pass: weights,
 KV cache and activations live in GPU memory, and only the logits come back.
+
+**Xbox Series S (experimental).** The first log, from a tester's console in Game mode with
+LFM3-Audio-2B and the package's options (`-t 5 --gpu d3d12`): the CPU (4 cores / 8 threads of AMD Zen 2) uses the AVX2 kernels,
+the app gets 5.0 GB of RAM, and Direct3D 12 runs the whole forward pass.
+
+| LFM3-Audio-2B Q4_K_M, Game mode, Direct3D 12 | Xbox One S | Xbox Series S |
+|---|---:|---:|
+| Generation | about 28 tok/s | 64-90 tok/s |
+| Speech | 0.87x real time | 3.2-3.5x real time |
+| `diagnostics/gpu-probe`: compute, memory | 1,378 GFLOPS, 43.6 GB/s | 2,000 GFLOPS, 182 GB/s |
+
+Prompts were read at 97-482 tok/s. On the Series S the system refuses to map the model file into
+memory, so the app reads it into memory instead (`file read into memory ... could not be mapped` in
+the log). Since the GPU keeps its own copy of the weights, models up to about 2 GB fit in the 5 GB of
+Game mode.
+
+### The ready-made package
+[Pithos.X Server 0.9.3.3](https://github.com/benmaster82/Pithos/releases/tag/xbox-0.9.3.3) is a signed package
+with Microsoft's C++ runtime, the recommended options, two diagnostics and a step-by-step guide
+(`INSTALL.md`). Everything is done from a browser on a PC on the same network, through the console's
+Device Portal:
+
+1. In **Dev Home**, turn on the **Device Portal** and open `https://CONSOLE-IP:11443` on the PC.
+2. **My games & apps → Add**: install `Pithos.appx`, with `Microsoft.VCLibs.x64.14.00.appx` as its
+   dependency.
+3. On the console: **Dev Home → Pithos.X Server → View details → App type: Game** (again after every
+   update).
+4. Start the app once and close it (**Actions → Launch/Resume**, then **Terminate**): this creates its
+   storage folder.
+5. **File explorer → LocalAppData → Pithos.Server_6haz85rfyph88 → LocalState**: upload
+   `config/pithos.args`, `config/pithos.env`, then the model (for voice, the `mmproj-` file before it).
+6. **Launch/Resume** the app. With the GPU it is ready after about a minute; then open
+   `http://CONSOLE-IP:8080`.
+
+The model is not in the package: LFM3-Audio-2B (1.27 GB with its audio projector) or LFM3-1.7B
+(1.1 GB), from the links in [Models for the Xbox](#models-for-the-xbox).
 
 ### Voice and Talk mode
 With **LFM3-Audio-2B** loaded instead of LFM3-1.7B, the app adds voice. Nothing leaves the console:
@@ -866,12 +905,15 @@ Measured on the Xbox One S in Game mode: a spoken question is transcribed in und
 chat reuses the conversation already in the cache, and the first words of the answer play after
 0.5–0.8 seconds. Speech is generated at about **0.87× real time**: the depth decoder runs on the GPU
 in one pass per frame and the audio codec on the CPU alongside it, and the app buffers just enough
-audio before it starts that the answer plays without gaps.
+audio before it starts that the answer plays without gaps. On the Xbox Series S speech runs at
+3.2-3.5x real time, and the first audio plays after 0.26-0.68 seconds.
 
 The first time, the console asks for permission to use the microphone. If it was refused, enable it
 again in **Settings → Privacy → App privacy → Microphone**.
 
 ### What you need
+To build the app yourself:
+
 - **The console in Developer Mode.** Install the *Xbox Dev Mode* app from the Store on the console
   and follow [Microsoft's activation guide](https://learn.microsoft.com/windows/uwp/xbox-apps/devkit-activation)
   (it needs a Microsoft Partner Center developer account). Then, in **Dev Home**, turn on the
@@ -1708,10 +1750,10 @@ Planned improvements, in order of priority, are in [ROADMAP.md](ROADMAP.md).
   Vulkan, the same.
 - Vulkan is experimental: tested on an NVIDIA GTX 1650 and an Intel UHD (Windows) and on llvmpipe
   (Linux, WSL). On the Intel UHD it is correct but slower than the CPU.
-- The Xbox app has been tested on an Xbox One S only, with LFM3-1.7B and LFM3-Audio-2B. It needs the
-  app type set to Game again after every reinstall. The app's storage holds one model at a time, and
-  speech on the console runs at about 0.87× real time, so a long spoken answer starts after a
-  longer buffering wait.
+- The Xbox app has been tested on an Xbox One S with LFM3-1.7B and LFM3-Audio-2B; on an Xbox
+  Series S only by one tester so far, with LFM3-Audio-2B. It needs the app type set to Game again
+  after every reinstall. The app's storage holds one model at a time. On the One S speech runs at
+  about 0.87× real time, so a long spoken answer starts after a longer buffering wait.
 - LFM3's sliding-window layers keep the whole KV cache like the others (simpler; a ring buffer
   would save almost half of it at long contexts).
 - The NEON kernels and the GPU f32 path are written for ARM64/AMD/Intel, but have only been tested

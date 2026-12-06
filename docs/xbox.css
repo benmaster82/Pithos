@@ -79,6 +79,9 @@
 /* try it */
 .x-try h2{margin-top:14px}
 .x-try-steps{counter-reset:s;list-style:none;padding:0;margin:34px 0 36px;max-width:880px}
+.x-build-title{font-size:23px;margin:56px 0 0;color:var(--ink)}
+.x-try .x-lead{margin-top:22px}
+.x-spec+.x-note{margin-top:24px}
 .x-try-steps li{counter-increment:s;position:relative;padding:18px 0 18px 56px;border-top:1px solid #edf6ff14;color:var(--muted);line-height:1.7}
 .x-try-steps li strong{color:var(--ink)}
 .x-try-steps li:before{content:counter(s);position:absolute;left:0;top:16px;width:34px;height:34px;border-radius:50%;border:1px solid var(--ice);color:var(--ice);display:grid;place-items:center;font:600 14px 'IBM Plex Mono',ui-monospace,monospace}

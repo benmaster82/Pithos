@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#000000">
   <title>Pithos.X Server — a recent LLM on an Xbox One</title>
-  <meta name="description" content="An Xbox One S from a living room became a private AI: LFM3 on the console's GPU at 29.5 tokens per second, served to the whole house, and a voice assistant you talk to through the controller's headset, fully offline.">
+  <meta name="description" content="An Xbox One S from a living room became a private AI: LFM3 on the console's GPU at 29.5 tokens per second, served to the whole house, and a voice assistant you talk to through the controller's headset, fully offline. Now also on the Xbox Series S, experimentally.">
   <link rel="canonical" href="https://benmaster82.github.io/Pithos/xbox.html">
   <meta property="og:type" content="article">
   <meta property="og:locale" content="en_US">
@@ -36,7 +36,7 @@
   <svg class="svg-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
     <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
     <symbol id="i-external" viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></symbol>
-    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol><symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></symbol>
     <symbol id="i-github" viewBox="0 0 24 24"><path d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.4-1.7-1-2 3 0 6-1 6-6a5 5 0 0 0-1-3c.2-1 0-2-.5-3-2 0-3 1-3 1a10 10 0 0 0-7 0S7 4 5 4c-.5 1-.7 2-.5 3a5 5 0 0 0-1 3c0 5 3 6 6 6-.6.3-1 1-1 2v4"/></symbol>
   </defs></svg>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -54,10 +54,10 @@
   <main id="main">
     <section class="x-hero wrap" aria-labelledby="x-title">
       <div class="x-hero-copy">
-        <div class="eyebrow"><span class="status-dot"></span> PITHOS.X SERVER / XBOX ONE S / LFM3</div>
+        <div class="eyebrow"><span class="status-dot"></span> PITHOS.X SERVER / XBOX ONE S · SERIES S / LFM3</div>
         <h1 id="x-title">Old hardware.<br><em>New intelligence.</em></h1>
-        <p class="x-lead">The game console under the TV was designed in 2013. Today it runs a recent language model at <strong>29.5 tokens per second</strong>, answers every phone and computer in the house, and <strong>talks back</strong>: plug a headset into the controller, ask, and hear the answer. No cloud, no new hardware.</p>
-        <div class="x-hero-actions"><a class="button button-dark" href="#voice">See it talk <svg aria-hidden="true" class="icon"><use href="#i-arrow"/></svg></a><a class="text-link" href="#story">Read the story <span>↓</span></a><a class="text-link" href="#try">Try it on your console <span>↗</span></a></div>
+        <p class="x-lead">The game console under the TV was designed in 2013. Today it runs a recent language model at <strong>29.5 tokens per second</strong>, answers every phone and computer in the house, and <strong>talks back</strong>: plug a headset into the controller, ask, and hear the answer. No cloud, no new hardware. On an Xbox Series S, experimentally, it writes at <strong>64–90 tokens per second</strong>.</p>
+        <div class="x-hero-actions"><a class="button button-dark" href="#voice">See it talk <svg aria-hidden="true" class="icon"><use href="#i-arrow"/></svg></a><a class="text-link" href="#story">Read the story <span>↓</span></a><a class="text-link" href="#try">Install it on your console <span>↗</span></a></div>
       </div>
       <figure class="x-hero-shot">
         <div class="x-live"><img src="xbox-talk.png" width="1280" height="720" alt="Talk mode on the TV: the Pithos mark between layers of a neural network, the spoken question and the answer as subtitles."></div>
@@ -225,12 +225,12 @@
               <li>Prompt reuse saved on the console</li>
             </ul></div>
             <div><h3>Honest limits</h3><ul class="x-list is-limits">
-              <li>Tested on an Xbox One S with LFM3-1.7B and LFM3-Audio-2B; the 24B model does not fit</li>
+              <li>Tested on an Xbox One S with LFM3-1.7B and LFM3-Audio-2B, and by one tester on an Xbox Series S; the 24B model does not fit</li>
               <li>The app's storage holds one model at a time; switching re-uploads it (a few minutes)</li>
-              <li>Speech runs at 0.87× real time, so a long answer starts after a longer wait</li>
+              <li>On the One S speech runs at 0.87× real time, so a long answer starts after a longer wait</li>
               <li>Game mode must be set again after every reinstall</li>
               <li>No shell commands, MCP servers or web search inside the sandbox</li>
-              <li>Needs Developer Mode and a PC to build and install</li>
+              <li>Needs Developer Mode; the ready-made package installs from a PC's browser</li>
             </ul></div>
           </div>
         </div>
@@ -262,29 +262,57 @@
           <p>The Direct3D 12 backend also works on Windows PCs. On the reference laptop (GTX 1650), <code>--gpu d3d12</code> runs LFM3-1.7B at <strong>330 tokens per second</strong> on the prompt and <strong>69</strong> on generation, against 67–103 and 56 with OpenCL. The AVX kernels give older PCs without AVX2 a fast CPU path. Nothing changed for the default path on Windows and Linux: the same tokens, at the same speed.</p>
         </div>
       </section>
+
+      <section class="x-chapter x-chapter-wide wrap" id="series-s" aria-labelledby="c10">
+        <div class="x-chapter-num">10</div>
+        <div class="x-chapter-body">
+          <span class="eyebrow">EXPERIMENTAL · XBOX SERIES S</span>
+          <h2 id="c10">A second console, two to three times faster.</h2>
+          <p>We have no Xbox Series S. A tester installed the ready-made package on theirs and sent the logs (<a href="https://github.com/benmaster82/Pithos/issues/4" target="_blank" rel="noopener noreferrer">issue #4 ↗</a>). The first attempt stopped at once: the Series S refuses to map a 1.1 GB model file into memory, even with 5 GB free. Version 0.9.3.3 reads the file into memory instead, and then it all worked: the Zen 2 CPU picked the AVX2 kernels, Direct3D 12 ran the whole forward pass, and the console heard and spoke through the controller's headset.</p>
+          <dl class="x-spec">
+            <div><dt>WRITING · LFM3-AUDIO-2B</dt><dd><strong>64–90 tok/s</strong> on the Series S, about 28 on the One S</dd></div>
+            <div><dt>READING A PROMPT</dt><dd><strong>97–482 tok/s</strong></dd></div>
+            <div><dt>SPEECH</dt><dd><strong>3.2–3.5× real time</strong>, the first audio after 0.26–0.68 s; 0.87× on the One S</dd></div>
+            <div><dt>GPU PROBE</dt><dd><strong>2.0 TFLOPS, 182 GB/s</strong>; 1.4 TFLOPS and 44 GB/s on the One S</dd></div>
+          </dl>
+          <p class="x-note">Experimental: one console, one model so far. The GPU probe measures half of the Series S's 4 TFLOPS on paper, and since the GPU keeps its own copy of the weights, models up to about 2 GB fit in Game mode's 5 GB.</p>
+        </div>
+      </section>
     </article>
 
     <section class="x-try section-space wrap" id="try" aria-labelledby="try-title">
       <div class="section-heading"><span class="eyebrow">TRY IT</span><h2 id="try-title">Turn your console into a server.</h2></div>
+      <p class="x-lead">The latest package is <strong>Pithos.X Server 0.9.3.3</strong> (experimental): the signed app, Microsoft's C++ runtime, the recommended options and a guide. Everything is done from a browser on a PC on the same network: no Visual Studio, no Python, no compiling.</p>
+      <div class="x-hero-actions"><a class="button button-dark" href="https://github.com/benmaster82/Pithos/releases/download/xbox-0.9.3.3/Pithos.X-Server-0.9.3.3-xbox.zip">Download the package (1.6 MB) <svg aria-hidden="true" class="icon"><use href="#i-download"/></svg></a><a class="text-link" href="https://github.com/benmaster82/Pithos/releases/tag/xbox-0.9.3.3" target="_blank" rel="noopener noreferrer">Release notes <span>↗</span></a></div>
       <ol class="x-try-steps">
-        <li><strong>Developer Mode.</strong> Activate it with the Xbox Dev Mode app (<a href="https://learn.microsoft.com/windows/uwp/xbox-apps/devkit-activation" target="_blank" rel="noopener noreferrer">Microsoft's guide ↗</a>) and turn on the Device Portal in Dev Home.</li>
+        <li><strong>Developer Mode.</strong> Activate it with the Xbox Dev Mode app (<a href="https://learn.microsoft.com/windows/uwp/xbox-apps/devkit-activation" target="_blank" rel="noopener noreferrer">Microsoft's guide ↗</a>). In Dev Home, turn on the <strong>Device Portal</strong> and open <code>https://CONSOLE-IP:11443</code> on the PC.</li>
+        <li><strong>Install the app.</strong> In the portal, <strong>My games &amp; apps → Add</strong>: choose <code>Pithos.appx</code>, then <code>Microsoft.VCLibs.x64.14.00.appx</code> as its dependency, and <strong>Start</strong>.</li>
+        <li><strong>Switch it to Game mode.</strong> On the console: Dev Home → Pithos.X Server → View details → App type: <strong>Game</strong>. Game mode gives the app 5 GB of memory and the GPU; set it again after every update.</li>
+        <li><strong>Start it once, then close it.</strong> <strong>Actions → Launch/Resume</strong>, then <strong>Terminate</strong>: the first start creates the app's storage folder.</li>
+        <li><strong>Upload the options and a model.</strong> <strong>File explorer → LocalAppData → Pithos.Server_6haz85rfyph88 → LocalState</strong>: upload <code>config/pithos.args</code>, <code>config/pithos.env</code>, then the model, with the <code>mmproj-</code> file first for voice (below).</li>
+        <li><strong>Start and connect.</strong> <strong>Launch/Resume</strong>: with the GPU the server is ready after about a minute. Open <code>http://CONSOLE-IP:8080</code> from any device in the house, or pick up the controller.</li>
+      </ol>
+      <p class="x-small">The package's <code>INSTALL.md</code> has every step in detail, the server log explained, and what to send us from an Xbox Series X|S.</p>
+
+      <h3 class="x-build-title">Or build it yourself</h3>
+      <ol class="x-try-steps">
+        <li><strong>Developer Mode.</strong> As above, with the Device Portal on.</li>
         <li><strong>Build on a Windows PC.</strong> Visual Studio 2022 with the C++ UWP tools and the Windows SDK. Create the certificate once, then build:<pre><code>powershell -ExecutionPolicy Bypass -File xbox\make_cert.ps1
 xbox\build.cmd</code></pre></li>
         <li><strong>Install the app, then switch it to Game mode.</strong> Dev Home → Pithos.X Server → View details → App type: Game.<pre><code>python xbox\deploy.py --xbox CONSOLE-IP install</code></pre></li>
         <li><strong>Choose a model and send it.</strong> One command uploads it with the right options and starts the app (below).</li>
-        <li><strong>Connect.</strong> Open <code>http://CONSOLE-IP:8080</code> from any device on the network, or pick up the controller.</li>
       </ol>
 
       <div class="x-models" aria-labelledby="models-title">
         <h3 id="models-title">Two models, one console.</h3>
-        <p>The app's storage holds one model at a time. Download them on the PC from Hugging Face into a <code>models</code> folder, keeping the audio projector next to its model, and switch whenever you like: <code>use</code> stops the app, removes the other model, uploads the new one (the projector first, so the voice is there from the start), writes the recommended options and starts the app again.</p>
+        <p>The app's storage holds one model at a time. Download them on the PC from Hugging Face, keeping the audio projector next to its model. With the package, upload them from the portal as above. With your own build, <code>use</code> switches whenever you like: it stops the app, removes the other model, uploads the new one (the projector first, so the voice is there from the start), writes the recommended options and starts the app again.</p>
         <div class="x-model-cards">
           <article>
             <span class="x-model-tag">Text · the fastest</span>
             <h4>LFM3-1.7B</h4>
             <ul class="x-list">
               <li>The TV chat, Pandora and the API for every device in the house</li>
-              <li>146 tok/s reading, 29.5 tok/s writing</li>
+              <li>On the One S: 146 tok/s reading, 29.5 tok/s writing</li>
               <li><a href="https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF" target="_blank" rel="noopener noreferrer">LFM3-1.7B-Q4_K_M.gguf ↗</a> 1.1 GB</li>
             </ul>
             <pre><code>python xbox\deploy.py --xbox CONSOLE-IP use models\LFM3-1.7B-Q4_K_M.gguf</code></pre>
@@ -294,7 +322,7 @@ xbox\build.cmd</code></pre></li>
             <h4>LFM3-Audio-2B</h4>
             <ul class="x-list">
               <li>Everything above, plus push-to-talk, spoken answers, Talk mode and hands-free</li>
-              <li>~28 tok/s writing, speech at 0.87× real time</li>
+              <li>On the One S: ~28 tok/s writing, speech at 0.87× real time; on the Series S 64–90 tok/s and 3.2–3.5×</li>
               <li><a href="https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF" target="_blank" rel="noopener noreferrer">LFM3-Audio-2B-Q4_K_M.gguf and mmproj-LFM3-Audio-2B-Q4_K_M.gguf ↗</a> 1.1 GB + 0.17 GB</li>
             </ul>
             <pre><code>python xbox\deploy.py --xbox CONSOLE-IP use models\LFM3-Audio-2B-Q4_K_M.gguf</code></pre>
@@ -302,12 +330,12 @@ xbox\build.cmd</code></pre></li>
         </div>
         <p class="x-small">Add <code>--dry-run</code> to see the steps first. The upload takes a few minutes over the network; with the GPU the server answers about a minute after the start. For voice, plug a headset into the controller's 3.5 mm jack and hold RT.</p>
       </div>
-      <a class="button button-dark" href="https://github.com/benmaster82/Pithos#xbox-one" target="_blank" rel="noopener noreferrer">Full instructions in the README <svg aria-hidden="true" class="icon"><use href="#i-external"/></svg></a>
+      <a class="button button-dark" href="https://github.com/benmaster82/Pithos#xbox-one-and-series-s" target="_blank" rel="noopener noreferrer">Full instructions in the README <svg aria-hidden="true" class="icon"><use href="#i-external"/></svg></a>
     </section>
 
     <section class="closing-cta wrap"><div><span class="eyebrow">BEFORE YOU REPLACE IT.</span><h2>Old hardware is not obsolete. <em>It is waiting for software.</em></h2><p>Pithos is open source, written in C, with no dependencies.</p></div><a class="button button-dark" href="index.html">Discover Pithos <svg aria-hidden="true" class="icon"><use href="#i-arrow"/></svg></a></section>
   </main>
 
-  <footer class="wrap site-footer"><div><a class="brand" href="index.html"><img src="assets/pandora-mark.svg" width="27" height="27" alt=""><span>pithos<span class="brand-dot">.</span></span></a><p>Artificial intelligence. Closer to you.</p></div><div class="footer-links"><a href="https://github.com/benmaster82/Pithos" target="_blank" rel="noopener noreferrer">GitHub ↗</a><a href="https://github.com/benmaster82/Pithos#xbox-one" target="_blank" rel="noopener noreferrer">Xbox instructions ↗</a><a href="https://github.com/benmaster82/Pithos/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Code license ↗</a><a href="https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF" target="_blank" rel="noopener noreferrer">LFM3-1.7B ↗</a><a href="https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF" target="_blank" rel="noopener noreferrer">LFM3-Audio-2B ↗</a></div><div class="footer-bottom"><span>An open-source project by <a href="https://github.com/benmaster82" target="_blank" rel="noopener noreferrer">benmaster82</a>. Xbox is a trademark of Microsoft; this project is not affiliated with or endorsed by Microsoft.</span><span>MIT-licensed code · Model weights retain their own license.</span></div></footer>
+  <footer class="wrap site-footer"><div><a class="brand" href="index.html"><img src="assets/pandora-mark.svg" width="27" height="27" alt=""><span>pithos<span class="brand-dot">.</span></span></a><p>Artificial intelligence. Closer to you.</p></div><div class="footer-links"><a href="https://github.com/benmaster82/Pithos" target="_blank" rel="noopener noreferrer">GitHub ↗</a><a href="https://github.com/benmaster82/Pithos#xbox-one-and-series-s" target="_blank" rel="noopener noreferrer">Xbox instructions ↗</a><a href="https://github.com/benmaster82/Pithos/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Code license ↗</a><a href="https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF" target="_blank" rel="noopener noreferrer">LFM3-1.7B ↗</a><a href="https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF" target="_blank" rel="noopener noreferrer">LFM3-Audio-2B ↗</a></div><div class="footer-bottom"><span>An open-source project by <a href="https://github.com/benmaster82" target="_blank" rel="noopener noreferrer">benmaster82</a>. Xbox is a trademark of Microsoft; this project is not affiliated with or endorsed by Microsoft.</span><span>MIT-licensed code · Model weights retain their own license.</span></div></footer>
 </body>
 </html>
