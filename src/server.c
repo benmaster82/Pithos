@@ -91,6 +91,7 @@ static Server S;
 static PITHOS_THREAD_LOCAL int t_collect;   /* this thread renders an audio request (audio_begin) */
 static PITHOS_THREAD_LOCAL int t_voice;     /* this thread renders a request answered in speech (handle_chat) */
 static PITHOS_THREAD_LOCAL const char *t_effort;   /* Inkling: the thinking effort level of the request being rendered */
+static PITHOS_THREAD_LOCAL int t_first_user;      /* render_chat: where the first user message starts (0: none) */
 
 /* ------------------------------------------------------------------ connection */
 
@@ -897,6 +898,7 @@ static int render_chat_qwen(const Json *messages, const Json *tools, int preserv
             buf_add(&seg, cs, cn);
             buf_add(&seg, "<|im_end|>\n", -1);
         }
+        if (ok && !t_first_user && !strcmp(role, "user")) t_first_user = out->n;
         if (ok) push_segment(out, text, &seg, bounds, &nb, &cap);
     }
     seg.n = 0;
@@ -1018,6 +1020,7 @@ static int render_chat_qwen4(const Json *messages, const Json *tools, int preser
             snprintf(err, (size_t)errlen, "unexpected message role '%s'", role);
             ok = 0;
         }
+        if (ok && !t_first_user && !strcmp(role, "user")) t_first_user = out->n;
         if (ok) push_segment(out, text, &seg, bounds, &nb, &cap);
     }
     seg.n = 0;
@@ -1222,6 +1225,7 @@ static int render_chat_inkling(const Json *messages, const Json *tools, Toks *ou
             effort = 1;
         }
         ok = render_message_inkling(&seg, m, messages, err, errlen);
+        if (ok && !t_first_user && !strcmp(role, "user")) t_first_user = out->n;
         if (ok) push_segment(out, text, &seg, bounds, &nb, &cap);
     }
     seg.n = 0;
@@ -1240,6 +1244,7 @@ static int render_chat_inkling(const Json *messages, const Json *tools, Toks *ou
  * message starts (the last one is the start of the generation prompt). */
 static int render_chat(const Json *messages, const Json *tools, int preserve_thinking, int think, Toks *out,
                        int **bounds, int *nbounds, Buf *text, char *err, int errlen) {
+    t_first_user = 0;
     if (S.qwen4) return render_chat_qwen4(messages, tools, preserve_thinking, think, out, bounds, nbounds, text, err, errlen);
     if (S.qwen) return render_chat_qwen(messages, tools, preserve_thinking, think, out, bounds, nbounds, text, err, errlen);
     if (S.ik) return render_chat_inkling(messages, tools, out, bounds, nbounds, text, err, errlen);
@@ -1309,6 +1314,7 @@ static int render_chat(const Json *messages, const Json *tools, int preserve_thi
         }
         if (nb == cap) { cap *= 2; *bounds = (int *)realloc(*bounds, sizeof(int) * (size_t)cap); }
         (*bounds)[nb++] = out->n;
+        if (ok && !t_first_user && !strcmp(role, "user")) t_first_user = out->n;
         if (ok) toks_text(out, seg.s, seg.n);
         if (ok && text) buf_add(text, seg.s, seg.n);
     }
@@ -2320,6 +2326,7 @@ static void handle_chat(Conn *c, const Json *body) {
     int *bounds = NULL, nb = 0;
     int rendered = render_chat(messages, json_get(body, "tools"), preserve, g.think_budget != THINK_OFF, &t, &bounds, &nb,
                                NULL, err, sizeof(err));
+    const int first_user = t_first_user;
     t_voice = 0;
     t_effort = NULL;
     if (rendered && S.clip_err[0]) { snprintf(err, sizeof(err), "%s", S.clip_err); rendered = 0; }
@@ -2350,6 +2357,7 @@ static void handle_chat(Conn *c, const Json *body) {
     if (audio || voice || !json_bool(json_get(body, "cache_prompt"), 1)) pcache_clear(S.pc);
     if (voice) ctx_need_hidden(S.ctx, 1);
     if (g.stream) send_head(c, 200, "text/event-stream; charset=utf-8", -1);
+    pcache_shared(S.pc, first_user);
     float *lg = prefill(&g, &t, bounds, nb);
     if (lg) {
         if (g.stream) {

@@ -42,7 +42,8 @@ struct PCache {
     int *toks, n, cap;
     CtxSnapshot ck[MAX_CK];
     int nck, max_ck;
-    int src;                /* stored session this one continues (overwritten on save), -1 = new */
+    int shared;             /* pcache_shared: the checkpoint there is kept */
+    int src;               /* stored session this one continues (overwritten on save), -1 = new */
     /* stored sessions */
     Stored *files;
     int nfiles, fcap, next_id;
@@ -218,10 +219,10 @@ static int best_ck(const int *pos, int n, int limit) {
 }
 
 /* A session that reuses a stored one from here on continues it (and overwrites its file on save):
- * from the checkpoint before the last, and never at the first one alone (the system prompt and
- * tools that every conversation shares). */
+ * past the checkpoint before the last, so never at the first one or the shared one alone (the
+ * system prompt and tools that every conversation shares). */
 static int keep_from(const Stored *s) {
-    return s->nck >= 3 ? s->ckpos[s->nck - 2] : s->nck == 2 ? s->ckpos[0] + 1 : s->n;
+    return s->nck >= 2 ? s->ckpos[s->nck - 2] + 1 : s->n;
 }
 
 /* Replace the active session with stored session i, truncated at checkpoint `upto`. */
@@ -303,17 +304,22 @@ float *pcache_feed(PCache *pc, const int *toks, int n) {
     return lg;
 }
 
-/* drop the checkpoint whose removal leaves the smallest gap (keep the latest one) */
+/* drop the checkpoint whose removal leaves the smallest gap (keep the latest one, and the shared
+ * one while there is another to drop) */
 static void drop_one_ck(PCache *pc) {
-    int vi = 0, vgap = 0;
+    int vi = -1, vgap = 0;
     for (int i = 0; i < pc->nck - 1; i++) {
         int gap = pc->ck[i + 1].pos - (i ? pc->ck[i - 1].pos : 0);
-        if (i == 0 || gap < vgap) { vi = i; vgap = gap; }
+        if (pc->ck[i].pos == pc->shared && pc->nck > 2) continue;
+        if (vi < 0 || gap < vgap) { vi = i; vgap = gap; }
     }
+    if (vi < 0) vi = 0;
     ctx_snapshot_free(&pc->ck[vi]);
     memmove(&pc->ck[vi], &pc->ck[vi + 1], sizeof(CtxSnapshot) * (size_t)(pc->nck - 1 - vi));
     pc->nck--;
 }
+
+void pcache_shared(PCache *pc, int pos) { pc->shared = pos; }
 
 void pcache_checkpoint(PCache *pc) {
     if (pc->n == 0 || (pc->nck > 0 && pc->ck[pc->nck - 1].pos == pc->n)) return;
@@ -360,16 +366,21 @@ int pcache_save(PCache *pc) {
     h.model_id = pc->model_id;
     h.n = pc->n;
     h.conv_bytes = ctx_conv_bytes(pc->c);
-    /* the checkpoints written: the last and the first (the end of the system prompt and tools,
-     * which a new conversation reuses), then by turns the next first ones and the ones before the
-     * last, while they fit in DISK_CK_BYTES. With Inkling's 164 MB snapshots the first one did not
-     * fit, and every new conversation processed the agent's 3,200-token prefix again. */
-    int sel[MAX_CK], ns = 0, keep[MAX_CK] = {0}, varied = 0;
+    /* the checkpoints written: the last, the shared one (the end of the system prompt and tools,
+     * which a new conversation reuses) or else the first, then by turns the next first ones and the
+     * ones before the last, while they fit in DISK_CK_BYTES. With Inkling's 164 MB snapshots the
+     * first one did not fit, and every new conversation processed the agent's 3,200-token prefix
+     * again; then the first one (after its tools) was kept but not the one after opencode's system
+     * prompt, and a new opencode conversation processed 6,000 tokens again. */
+    int sel[MAX_CK], ns = 0, keep[MAX_CK] = {0}, varied = 0, sh = -1;
     uint64_t tot = 0, ckb = 0;
-    for (int k = 0; k < pc->nck; k++) varied |= pc->ck[k].bytes != h.conv_bytes;
-    for (int r = 0; r < pc->nck; r++) {
-        const int k = r == 0 ? pc->nck - 1 : r % 2 ? (r - 1) / 2 : pc->nck - 1 - r / 2;
-        if (keep[k] || (r > 1 && tot + pc->ck[k].bytes > DISK_CK_BYTES)) continue;
+    for (int k = 0; k < pc->nck; k++) {
+        varied |= pc->ck[k].bytes != h.conv_bytes;
+        if (pc->shared > 0 && pc->ck[k].pos == pc->shared) sh = k;
+    }
+    for (int r = -1; r < pc->nck; r++) {
+        const int k = r < 0 ? sh : r == 0 ? pc->nck - 1 : r % 2 ? (r - 1) / 2 : pc->nck - 1 - r / 2;
+        if (k < 0 || keep[k] || (r > (sh < 0) && tot + pc->ck[k].bytes > DISK_CK_BYTES)) continue;
         keep[k] = 1;
         tot += pc->ck[k].bytes;
     }

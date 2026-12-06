@@ -25,6 +25,10 @@ int pcache_prepare(PCache *pc, const int *toks, int n, int allow_full);
 float *pcache_feed(PCache *pc, const int *toks, int n);
 /* Snapshot the recurrent state at the current position (a later rewind point). */
 void pcache_checkpoint(PCache *pc);
+/* Where the conversation proper starts (the first user message; 0 = unknown): the checkpoint
+ * there is always kept, in memory and on disk, because every new conversation with the same
+ * system prompt and tools (an agent like opencode) starts from it. */
+void pcache_shared(PCache *pc, int pos);
 /* Write the current session to disk (no-op in memory-only mode). Returns 1 on success. */
 int pcache_save(PCache *pc);
 /* Forget everything (context reset). */
