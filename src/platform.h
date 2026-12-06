@@ -47,6 +47,9 @@ typedef struct {
 } MappedFile;
 
 int  map_file(MappedFile *mf, const char *path);
+/* Why the last map_file failed: the step and the system's error (e.g. "CreateFile2: Windows error 32,
+ * the file is in use by another process"). */
+const char *map_file_error(void);
 void unmap_file(MappedFile *mf);
 /* Hint the OS that [addr, addr+len) will be needed soon (async read-ahead). */
 void prefetch_memory(const void *addr, size_t len);

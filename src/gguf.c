@@ -152,7 +152,7 @@ static int open_splits(GGUF *g, const char *path, int n_split, char *err, int er
         memcpy(p, path, pl + 1);
         snprintf(p + pl - tl, sizeof(p) - (pl - tl), "-%05d-of-%05d.gguf", k, n_split);
         MappedFile *mf = &g->split[g->n_split];
-        if (!map_file(mf, p)) { snprintf(err, errlen, "split model: cannot open/map '%s'", p); return 0; }
+        if (!map_file(mf, p)) { snprintf(err, errlen, "split model: cannot open/map '%s' (%s)", p, map_file_error()); return 0; }
         g->n_split++;
         Rd r = { mf->data, mf->data + mf->size, 1 };
         if (mf->size < 24 || memcmp(r.p, "GGUF", 4) != 0) { snprintf(err, errlen, "'%s' is not a GGUF file", p); return 0; }
@@ -183,7 +183,7 @@ static int open_splits(GGUF *g, const char *path, int n_split, char *err, int er
 
 int gguf_open(GGUF *g, const char *path, char *err, int errlen) {
     memset(g, 0, sizeof(*g));
-    if (!map_file(&g->mf, path)) { snprintf(err, errlen, "cannot open/map '%s'", path); return 0; }
+    if (!map_file(&g->mf, path)) { snprintf(err, errlen, "cannot open/map '%s' (%s)", path, map_file_error()); return 0; }
     Rd r = { g->mf.data, g->mf.data + g->mf.size, 1 };
     if (g->mf.size < 24 || memcmp(r.p, "GGUF", 4) != 0) { snprintf(err, errlen, "not a GGUF file"); goto fail; }
     r.p += 4;

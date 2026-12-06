@@ -167,6 +167,16 @@ static std::wstring find_model(const std::wstring &dir, unsigned long long *size
     return found;
 }
 
+// Whether the file opens the way the engine maps it (read, shared for reading only); else the error.
+static bool can_read(const std::wstring &path, DWORD *err) {
+    CREATEFILE2_EXTENDED_PARAMETERS p = { sizeof(p) };
+    p.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+    HANDLE h = CreateFile2(path.c_str(), GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, &p);
+    if (h == INVALID_HANDLE_VALUE) { *err = GetLastError(); return false; }
+    CloseHandle(h);
+    return true;
+}
+
 static std::string read_tail(const std::wstring &path, size_t max);
 void gpu_probe(void);   // gpu_probe.cpp
 void mic_probe(const std::wstring &local);   // mic_probe.cpp
@@ -194,13 +204,20 @@ static void server_thread(std::wstring local) {
     if (GetFileAttributesW((local + L"\\mic-probe").c_str()) != INVALID_FILE_ATTRIBUTES) mic_probe(local);
 
     // wait for the model: it can be uploaded while the app is running, so it is only used
-    // once its size stops changing between two checks
+    // once its size stops changing between two checks and it can be opened for reading (the
+    // Device Portal gives the file its final size before it has written it, and keeps it open)
     std::wstring model;
     unsigned long long size = 0, last = ~0ull;
-    for (int i = 0;; i++) {
+    for (int i = 0, busy = 0;; i++) {
         model = find_model(local, &size);
         if (model.empty()) model = find_model(local + L"\\models", &size);
-        if (!model.empty() && size == last) break;
+        if (!model.empty() && size == last) {
+            DWORD e = 0;
+            if (can_read(model, &e) || ++busy > 24) break;   // after 2 minutes the engine reports the error
+            if (busy == 1) fprintf(stderr, "pithos: the model is still being written (Windows error %lu): waiting\n", e);
+        } else {
+            busy = 0;
+        }
         last = model.empty() ? ~0ull : size;
         if (i == 0) fprintf(stderr, "pithos: waiting for a .gguf in %s\n", utf8(local).c_str());
         Sleep(5000);

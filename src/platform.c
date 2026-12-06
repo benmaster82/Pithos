@@ -13,6 +13,7 @@
 #endif
 #include <windows.h>
 #else
+#include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <sys/mman.h>
@@ -33,11 +34,33 @@
 
 /* ------------------------------------------------------------------ file mapping */
 
+static char map_err[160];
+
+const char *map_file_error(void) { return map_err; }
+
+#if defined(_WIN32)
+static int map_fail(const char *step) {
+    const DWORD e = GetLastError();
+    const char *what = e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND ? ", not found"
+                     : e == ERROR_ACCESS_DENIED ? ", access denied"
+                     : e == ERROR_SHARING_VIOLATION || e == ERROR_LOCK_VIOLATION ? ", the file is in use by another process"
+                     : e == ERROR_NOT_ENOUGH_MEMORY || e == ERROR_COMMITMENT_LIMIT ? ", not enough memory"
+                     : "";
+    snprintf(map_err, sizeof(map_err), "%s: Windows error %lu%s", step, (unsigned long)e, what);
+    return 0;
+}
+#else
+static int map_fail(const char *step) {
+    snprintf(map_err, sizeof(map_err), "%s: %s", step, strerror(errno));
+    return 0;
+}
+#endif
+
 #if defined(_WIN32)
 int map_file(MappedFile *mf, const char *path) {
     memset(mf, 0, sizeof(*mf));
     wchar_t wpath[1024];
-    if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 1024)) return 0;
+    if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 1024)) return map_fail("path");
 #ifdef PITHOS_UWP
     /* app container (Xbox): only the *FromApp / CreateFile2 variants exist */
     CREATEFILE2_EXTENDED_PARAMETERS ep;
@@ -50,19 +73,19 @@ int map_file(MappedFile *mf, const char *path) {
     HANDLE hf = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
                             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, NULL);
 #endif
-    if (hf == INVALID_HANDLE_VALUE) return 0;
+    if (hf == INVALID_HANDLE_VALUE) return map_fail("open");
     LARGE_INTEGER sz;
-    if (!GetFileSizeEx(hf, &sz)) { CloseHandle(hf); return 0; }
+    if (!GetFileSizeEx(hf, &sz)) { map_fail("size"); CloseHandle(hf); return 0; }
 #ifdef PITHOS_UWP
     HANDLE hm = CreateFileMappingFromApp(hf, NULL, PAGE_READONLY, 0, NULL);
-    if (!hm) { CloseHandle(hf); return 0; }
+    if (!hm) { map_fail("mapping"); CloseHandle(hf); return 0; }
     void *p = MapViewOfFileFromApp(hm, FILE_MAP_READ, 0, 0);
 #else
     HANDLE hm = CreateFileMappingW(hf, NULL, PAGE_READONLY, 0, 0, NULL);
-    if (!hm) { CloseHandle(hf); return 0; }
+    if (!hm) { map_fail("mapping"); CloseHandle(hf); return 0; }
     void *p = MapViewOfFile(hm, FILE_MAP_READ, 0, 0, 0);
 #endif
-    if (!p) { CloseHandle(hm); CloseHandle(hf); return 0; }
+    if (!p) { map_fail("view"); CloseHandle(hm); CloseHandle(hf); return 0; }
     mf->data = (const uint8_t *)p;
     mf->size = (uint64_t)sz.QuadPart;
     mf->h_file = hf;
@@ -123,11 +146,11 @@ int lock_memory(const void *addr, size_t len) {
 int map_file(MappedFile *mf, const char *path) {
     memset(mf, 0, sizeof(*mf));
     int fd = open(path, O_RDONLY);
-    if (fd < 0) return 0;
+    if (fd < 0) return map_fail("open");
     struct stat st;
-    if (fstat(fd, &st) != 0) { close(fd); return 0; }
+    if (fstat(fd, &st) != 0) { map_fail("size"); close(fd); return 0; }
     void *p = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, fd, 0);
-    if (p == MAP_FAILED) { close(fd); return 0; }
+    if (p == MAP_FAILED) { map_fail("mmap"); close(fd); return 0; }
 #ifdef MADV_RANDOM
     madvise(p, (size_t)st.st_size, MADV_RANDOM);
 #endif
