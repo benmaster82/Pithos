@@ -812,7 +812,7 @@ The console becomes an OpenAI-compatible server for your home network, with Pand
 any PC or phone, and the TV shows the server state and a chat with the model. Tested on an Xbox One S
 with **LFM3-1.7B** and **LFM3-Audio-2B**, one at a time, switched with one command
 ([Models for the Xbox](#models-for-the-xbox); the 24B model does not fit in the console's memory). On
-an **Xbox Series S** (experimental) a tester ran LFM3-Audio-2B with the whole forward pass on the GPU,
+an **Xbox Series S** (experimental) [@Blitzkrieg-PMKC](https://github.com/Blitzkrieg-PMKC) ran LFM3-Audio-2B with the whole forward pass on the GPU,
 voice included ([issue #4](https://github.com/benmaster82/Pithos/issues/4)). With
 LFM3-Audio-2B the console also **hears and speaks**: you talk into the headset plugged into the
 controller, and the answer is shown and read aloud, all on the console
@@ -842,7 +842,7 @@ The console's CPU (8 AMD Jaguar cores) has no AVX2, so it uses the AVX kernels. 
 app gets about 5 GB of RAM and Direct3D 12 on the GPU, which runs the whole forward pass: weights,
 KV cache and activations live in GPU memory, and only the logits come back.
 
-**Xbox Series S (experimental).** The first log, from a tester's console in Game mode with
+**Xbox Series S (experimental).** The first log, from [@Blitzkrieg-PMKC](https://github.com/Blitzkrieg-PMKC)'s console in Game mode with
 LFM3-Audio-2B and the package's options (`-t 5 --gpu d3d12`): the CPU (4 cores / 8 threads of AMD Zen 2) uses the AVX2 kernels,
 the app gets 5.0 GB of RAM, and Direct3D 12 runs the whole forward pass.
 
@@ -1751,7 +1751,7 @@ Planned improvements, in order of priority, are in [ROADMAP.md](ROADMAP.md).
 - Vulkan is experimental: tested on an NVIDIA GTX 1650 and an Intel UHD (Windows) and on llvmpipe
   (Linux, WSL). On the Intel UHD it is correct but slower than the CPU.
 - The Xbox app has been tested on an Xbox One S with LFM3-1.7B and LFM3-Audio-2B; on an Xbox
-  Series S only by one tester so far, with LFM3-Audio-2B. It needs the app type set to Game again
+  Series S only by one tester so far ([@Blitzkrieg-PMKC](https://github.com/Blitzkrieg-PMKC)), with LFM3-Audio-2B. It needs the app type set to Game again
   after every reinstall. The app's storage holds one model at a time. On the One S speech runs at
   about 0.87× real time, so a long spoken answer starts after a longer buffering wait.
 - LFM3's sliding-window layers keep the whole KV cache like the others (simpler; a ring buffer
@@ -1785,3 +1785,6 @@ The quantized block formats and the perplexity method are compatible with ggml/l
 vectorized `exp` approximation follows `ggml_v_expf`. The model architecture and weights are by
 [Liquid AI](https://www.liquid.ai); the weights are distributed under the LFM Open License v1.0
 (see the model card).
+
+Thanks to [@Blitzkrieg-PMKC](https://github.com/Blitzkrieg-PMKC) for the first tests on an Xbox Series S
+([issue #4](https://github.com/benmaster82/Pithos/issues/4)).
