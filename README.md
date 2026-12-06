@@ -816,8 +816,8 @@ controller, and the answer is shown and read aloud, all on the console
 ([Voice and Talk mode](#voice-and-talk-mode)).
 
 **Without building it**: a ready-made, signed package with an install guide that needs only a
-browser is on the [releases page](https://github.com/benmaster82/Pithos/releases/tag/xbox-0.9.3)
-(experimental; Xbox Series X|S not tested yet).
+browser is on the [releases page](https://github.com/benmaster82/Pithos/releases/tag/xbox-0.9.3.1)
+(experimental; first tests on an Xbox Series S under way).
 
 The TV shows the state, a chat with the model, the addresses to connect to and the server log
 ([screenshot](#screenshots)). Below, **in the browser of a PC on the same network**: Pandora
