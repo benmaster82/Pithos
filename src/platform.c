@@ -57,10 +57,69 @@ static int map_fail(const char *step) {
 #endif
 
 #if defined(_WIN32)
+/* When the system will not map the file (Xbox Series S: "not enough memory" for the view of a
+ * 1.1 GB model with 5 GB free), or PITHOS_NO_MMAP is set: read the whole file into memory.
+ * Copies of the same file are shared (an audio projector is opened by three parts of the engine):
+ * a MappedFile without h_map holds a reference to one. Takes the file handle. */
+static struct { wchar_t path[1024]; uint8_t *data; uint64_t size; int refs; } copies[16];
+static SRWLOCK copies_lock = SRWLOCK_INIT;
+
+static int copy_find(MappedFile *mf, const wchar_t *path) {
+    int found = 0;
+    AcquireSRWLockExclusive(&copies_lock);
+    for (int i = 0; i < 16 && !found; i++) {
+        if (copies[i].refs && !_wcsicmp(copies[i].path, path)) {
+            copies[i].refs++;
+            mf->data = copies[i].data;
+            mf->size = copies[i].size;
+            found = 1;
+        }
+    }
+    ReleaseSRWLockExclusive(&copies_lock);
+    return found;
+}
+
+static int read_whole(MappedFile *mf, HANDLE hf, uint64_t size, const wchar_t *path) {
+    uint8_t *buf = (uint8_t *)aligned_malloc((size_t)size ? (size_t)size : 1, 4096);
+    if (!buf) {
+        snprintf(map_err + strlen(map_err), sizeof(map_err) - strlen(map_err),
+                 "; reading it into memory: %.2f GB not available", size / 1e9);
+        CloseHandle(hf);
+        return 0;
+    }
+    for (uint64_t at = 0; at < size;) {
+        DWORD want = size - at > (64u << 20) ? (64u << 20) : (DWORD)(size - at), got = 0;
+        if (!ReadFile(hf, buf + at, want, &got, NULL) || !got) {
+            map_fail("read");
+            aligned_free(buf);
+            CloseHandle(hf);
+            return 0;
+        }
+        at += got;
+    }
+    CloseHandle(hf);
+    fprintf(stderr, "file read into memory (%.2f GB)%s%s\n", size / 1e9, map_err[0] ? ", it could not be mapped: " : "", map_err);
+    mf->data = buf;
+    mf->size = size;
+    AcquireSRWLockExclusive(&copies_lock);
+    for (int i = 0; i < 16; i++) {
+        if (!copies[i].refs) {
+            wcsncpy(copies[i].path, path, 1023);
+            copies[i].data = buf;
+            copies[i].size = size;
+            copies[i].refs = 1;
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&copies_lock);
+    return 1;
+}
+
 int map_file(MappedFile *mf, const char *path) {
     memset(mf, 0, sizeof(*mf));
     wchar_t wpath[1024];
     if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 1024)) return map_fail("path");
+    if (copy_find(mf, wpath)) return 1;
 #ifdef PITHOS_UWP
     /* app container (Xbox): only the *FromApp / CreateFile2 variants exist */
     CREATEFILE2_EXTENDED_PARAMETERS ep;
@@ -76,6 +135,8 @@ int map_file(MappedFile *mf, const char *path) {
     if (hf == INVALID_HANDLE_VALUE) return map_fail("open");
     LARGE_INTEGER sz;
     if (!GetFileSizeEx(hf, &sz)) { map_fail("size"); CloseHandle(hf); return 0; }
+    map_err[0] = 0;
+    if (getenv("PITHOS_NO_MMAP")) return read_whole(mf, hf, (uint64_t)sz.QuadPart, wpath);
 #ifdef PITHOS_UWP
     HANDLE hm = CreateFileMappingFromApp(hf, NULL, PAGE_READONLY, 0, NULL);
     if (!hm) { map_fail("mapping"); CloseHandle(hf); return 0; }
@@ -85,7 +146,14 @@ int map_file(MappedFile *mf, const char *path) {
     if (!hm) { map_fail("mapping"); CloseHandle(hf); return 0; }
     void *p = MapViewOfFile(hm, FILE_MAP_READ, 0, 0, 0);
 #endif
-    if (!p) { map_fail("view"); CloseHandle(hm); CloseHandle(hf); return 0; }
+    if (!p) {
+        const int no_memory = GetLastError() == ERROR_NOT_ENOUGH_MEMORY;
+        map_fail("view");
+        CloseHandle(hm);
+        if (no_memory) return read_whole(mf, hf, (uint64_t)sz.QuadPart, wpath);
+        CloseHandle(hf);
+        return 0;
+    }
     mf->data = (const uint8_t *)p;
     mf->size = (uint64_t)sz.QuadPart;
     mf->h_file = hf;
@@ -94,7 +162,15 @@ int map_file(MappedFile *mf, const char *path) {
 }
 
 void unmap_file(MappedFile *mf) {
-    if (mf->data) UnmapViewOfFile(mf->data);
+    if (mf->data && !mf->h_map) {
+        int i = 0;
+        AcquireSRWLockExclusive(&copies_lock);
+        while (i < 16 && !(copies[i].refs && copies[i].data == mf->data)) i++;
+        if (i == 16 || !--copies[i].refs) aligned_free((void *)mf->data);   /* not shared (table full), or the last */
+        ReleaseSRWLockExclusive(&copies_lock);
+    } else if (mf->data) {
+        UnmapViewOfFile(mf->data);
+    }
     if (mf->h_map) CloseHandle((HANDLE)mf->h_map);
     if (mf->h_file) CloseHandle((HANDLE)mf->h_file);
     memset(mf, 0, sizeof(*mf));

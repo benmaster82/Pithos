@@ -219,7 +219,7 @@ static void server_thread(std::wstring local) {
             busy = 0;
         }
         last = model.empty() ? ~0ull : size;
-        if (i == 0) fprintf(stderr, "pithos: waiting for a .gguf in %s\n", utf8(local).c_str());
+        if (i == 0 && model.empty()) fprintf(stderr, "pithos: waiting for a .gguf in %s\n", utf8(local).c_str());
         Sleep(5000);
     }
     fprintf(stderr, "pithos: model %s (%.2f GB)\n", utf8(model).c_str(), size / 1e9);
