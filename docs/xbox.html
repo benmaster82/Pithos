@@ -192,21 +192,8 @@
         </div>
       </section>
 
-      <section class="x-chapter wrap" aria-labelledby="c6">
-        <div class="x-chapter-num">06</div>
-        <div class="x-chapter-body">
-          <span class="eyebrow">WHAT THE CONSOLE TAUGHT US</span>
-          <h2 id="c6">Three bugs worth remembering.</h2>
-          <div class="x-lessons">
-            <article><h3>The compiler that miscounted</h3><p>One matrix kernel gave wrong results for some weight scales. A C emulation of the shader and the compiler's disassembly showed that <code>fxc</code> mishandled a computed byte index. Reading the scales as 16-bit halves fixed it.</p></article>
-            <article><h3>The branch that never ran, and hung the GPU</h3><p>The compiler flattens branches, so a load inside an <code>if</code> that never runs is still executed. With no bounds checks on raw buffers, an address built from a "no weight" marker froze the device. Now every address stays valid, taken or not.</p></article>
-            <article><h3>Noise is not an error</h3><p>Activations are rounded to 8 bits, and any change in summation order flips a few roundings that grow token after token. Even the CPU kernels differ in this way. So the GPU is validated on real text: the probability of each next word matches the CPU (2.678 vs 2.692 on average).</p></article>
-          </div>
-        </div>
-      </section>
-
       <section class="x-chapter x-chapter-wide wrap" aria-labelledby="c7">
-        <div class="x-chapter-num">07</div>
+        <div class="x-chapter-num">06</div>
         <div class="x-chapter-body">
           <span class="eyebrow">THE RESULT</span>
           <h2 id="c7">An AI server for the whole house.</h2>
@@ -237,7 +224,7 @@
       </section>
 
       <section class="x-chapter x-chapter-wide wrap" aria-labelledby="c8">
-        <div class="x-chapter-num">08</div>
+        <div class="x-chapter-num">07</div>
         <div class="x-chapter-body">
           <span class="eyebrow">THE NEXT WALL</span>
           <h2 id="c8">Teaching the console to listen and speak.</h2>
@@ -255,7 +242,7 @@
       </section>
 
       <section class="x-chapter wrap" aria-labelledby="c9">
-        <div class="x-chapter-num">09</div>
+        <div class="x-chapter-num">08</div>
         <div class="x-chapter-body">
           <span class="eyebrow">BACK TO THE PC</span>
           <h2 id="c9">The console made the PC faster too.</h2>
@@ -264,7 +251,7 @@
       </section>
 
       <section class="x-chapter x-chapter-wide wrap" id="series-s" aria-labelledby="c10">
-        <div class="x-chapter-num">10</div>
+        <div class="x-chapter-num">09</div>
         <div class="x-chapter-body">
           <span class="eyebrow">EXPERIMENTAL · XBOX SERIES S</span>
           <h2 id="c10">A second console, two to three times faster.</h2>

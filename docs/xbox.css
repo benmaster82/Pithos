@@ -61,10 +61,6 @@
 .x-small{font-size:14px!important;color:var(--muted)}
 
 /* lessons */
-.x-lessons{display:grid;gap:16px;margin-top:8px}
-.x-lessons article{border:1px solid var(--line);border-radius:14px;padding:22px 24px;background:var(--card)}
-.x-lessons h3{font-size:18px;margin-bottom:8px}
-.x-lessons p{font-size:15px;margin:0}
 
 /* result */
 .x-shot{border:1px solid var(--line);border-radius:16px;overflow:hidden;margin:30px 0;max-width:1000px;background:var(--card)}
