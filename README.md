@@ -1289,13 +1289,28 @@ results go straight into the model's context.
 ### Coding agents: opencode
 [opencode](https://opencode.ai) works with the server as it is, through its OpenAI-compatible
 provider: streaming, tool calls and prompt reuse. The folder `opencode/` has a ready-made
-configuration:
+configuration. Install opencode once (`npm install -g opencode-ai`, which needs Node.js), then:
 
-1. Start the server with a 32k context: `build\pithos.exe -m MODEL.gguf --server --ctx 32768`.
-   With a reasoning model, `--reasoning low` keeps each step short.
-2. Copy `opencode/opencode.json` and `opencode/pithos-prompt.txt` into your project folder.
-   Change the port in `baseURL` if the server does not use 8080.
-3. Run `opencode` in that folder (or `opencode run "the task"`).
+1. **Start the server** with a 32k context, from the Pithos folder, and leave its terminal open.
+   `--reasoning low` keeps each step of a reasoning model short.
+
+   ```
+   build\pithos.exe -m models\Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf --server --ctx 32768 --reasoning low
+   ```
+
+   On Linux: `build/pithos -m models/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf --server --ctx 32768 --reasoning low`.
+   The server is ready when it prints `Press Ctrl+C to stop.`
+2. **Copy the two files into your project folder**, in a second terminal, from the Pithos folder:
+
+   ```
+   copy opencode\opencode.json, opencode\pithos-prompt.txt C:\path\to\your\project
+   ```
+
+   That is PowerShell; on Linux: `cp opencode/opencode.json opencode/pithos-prompt.txt ~/path/to/your/project/`.
+
+   They expect the server on port 8080: with `--port`, change `baseURL` in `opencode.json` too.
+3. **Run opencode in the project folder:** `cd` into it and run `opencode`, then type the
+   task. For a single task without the interface: `opencode run "fix the failing test"`.
 
 The configuration replaces opencode's own instructions with the short ones in `pithos-prompt.txt`
 and turns off four tools a local model does not need (`todowrite`, `task`, `skill`, `webfetch`).

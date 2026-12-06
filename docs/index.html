@@ -55,7 +55,7 @@
       <a class="brand" href="#" aria-label="Pithos, back to top"><img src="assets/pandora-mark.svg" width="32" height="32" alt=""><span>pithos<span class="brand-dot">.</span></span></a>
       <button class="menu-button" aria-label="Open navigation" aria-expanded="false" aria-controls="navigation"><span></span><span></span></button>
       <nav id="navigation" aria-label="Main navigation">
-        <a href="#project">Engine</a><a href="#architecture">How it works</a><a href="#specifications">Specs</a><a href="#get-started">Get started</a><a href="#mcp">MCP &amp; tools</a><a href="#speech">Speech</a><a href="#decisions">Decisions</a><a href="xbox.html">Xbox</a>
+        <a href="#project">Engine</a><a href="#architecture">How it works</a><a href="#specifications">Specs</a><a href="#get-started">Get started</a><a href="#mcp">MCP &amp; tools</a><a href="#opencode">opencode</a><a href="#speech">Speech</a><a href="#decisions">Decisions</a><a href="xbox.html">Xbox</a>
       </nav>
       <a class="header-github" href="https://github.com/benmaster82/Pithos" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true" class="icon"><use href="#i-github"/></svg> GitHub <svg aria-hidden="true" class="icon small"><use href="#i-external"/></svg></a>
     </div>
@@ -228,6 +228,33 @@
         <p>For application integrations, <code>GET /v1/tools</code> lists tools and MCP server states; <code>POST /v1/tools/call</code> invokes a tool. These are Pithos HTTP endpoints, not an MCP server transport.</p>
         <a class="text-link" href="https://github.com/benmaster82/Pithos#adding-mcp-servers" target="_blank" rel="noopener noreferrer">MCP configuration and examples ↗</a>
       </article>
+    </section>
+    <section class="mcp-section section-space wrap" id="opencode" aria-labelledby="opencode-title">
+      <div class="section-heading"><span class="eyebrow">CODING AGENT · OPENCODE</span><h2 id="opencode-title">Pithos as the engine of opencode.</h2></div>
+      <p class="mcp-lead"><a href="https://opencode.ai" target="_blank" rel="noopener noreferrer">opencode</a> is an open-source coding agent for the terminal. It talks to Pithos through the OpenAI-compatible server, unchanged: it reads your project, edits files and runs commands, with the model on your own computer. The repository includes a ready-made configuration in the <code>opencode</code> folder.</p>
+      <div class="mcp-grid">
+        <article class="oc-steps"><h3>Three steps</h3>
+          <p>Install opencode once with <code>npm install -g opencode-ai</code> (it needs Node.js).</p>
+          <h4>1 · Start the server, in the Pithos folder</h4>
+          <div class="inline-command"><code id="oc-server">.\build\pithos.exe -m models\Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf --server --ctx 32768 --reasoning low</code><button class="copy-button icon-only" data-copy-target="oc-server" aria-label="Copy the server command"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg></button></div>
+          <p class="mcp-small">Leave this terminal open. It is ready when it prints <code>Press Ctrl+C to stop.</code> On Linux: <code>./build/pithos</code> and <code>models/</code>.</p>
+          <h4>2 · Copy the configuration into your project</h4>
+          <div class="inline-command"><code id="oc-copy">copy opencode\opencode.json, opencode\pithos-prompt.txt C:\path\to\your\project</code><button class="copy-button icon-only" data-copy-target="oc-copy" aria-label="Copy the configuration command"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg></button></div>
+          <p class="mcp-small">A second PowerShell, in the Pithos folder. On Linux: <code>cp opencode/opencode.json opencode/pithos-prompt.txt ~/path/to/your/project/</code></p>
+          <h4>3 · Run opencode in your project</h4>
+          <div class="inline-command"><code id="oc-run">opencode</code><button class="copy-button icon-only" data-copy-target="oc-run" aria-label="Copy the opencode command"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg></button></div>
+          <p class="mcp-small">From the project folder. Type the task; for a single one without the interface, <code>opencode run "fix the failing test"</code>.</p>
+        </article>
+        <article><h3>What to expect</h3>
+          <dl class="tool-list">
+            <dt>The model</dt><dd>Qwen4-35B-A3B: it calls the tools correctly, reads before it edits and runs the code to check its work. LFM2.5-8B, much smaller, got the tool arguments wrong.</dd>
+            <dt>A short prompt</dt><dd>The configuration replaces opencode's long instructions with short ones and turns off four tools a local model does not need: about 4,600 prompt tokens instead of 17,000.</dd>
+            <dt>Speed</dt><dd>On a laptop with a 4 GB GPU: about 2 minutes for the first step of a session, then quick steps at 11–15 tokens per second. A bug fixed and checked in 3.5 minutes; a new function with its tests, written and run, in 2.</dd>
+            <dt>Prompt reuse</dt><dd>Later steps only process what is new. A new session, even after a server restart, starts from the instructions already processed and saved on disk: about 1 minute for a small task.</dd>
+          </dl>
+          <a class="text-link" href="https://github.com/benmaster82/Pithos#coding-agents-opencode" target="_blank" rel="noopener noreferrer">The full instructions ↗</a>
+        </article>
+      </div>
     </section>
     <section class="mcp-section speech-section section-space wrap" id="speech" aria-labelledby="speech-title">
       <div class="section-heading"><span class="eyebrow">SPEECH SERVER · LFM3-AUDIO-2B</span><h2 id="speech-title">A private speech service for your network.</h2></div>

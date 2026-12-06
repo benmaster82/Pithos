@@ -85,6 +85,8 @@ nav a{font-weight:500}
 .mcp-grid>*{min-width:0}
 .mcp-section h3{font:600 23px/1.35 var(--sans);margin-bottom:20px}
 .mcp-section h4{font:600 16px/1.5 var(--sans);margin:0 0 12px}
+.mcp-section article>h4{margin-top:28px}
+.mcp-grid .oc-steps p code{white-space:normal;overflow-wrap:anywhere}
 .mcp-section p{line-height:1.8;color:#c4d2df}
 .mcp-section code{font:13px/1.8 var(--mono);overflow-wrap:anywhere;color:var(--ink)}
 .tool-list{margin:0 0 22px}
