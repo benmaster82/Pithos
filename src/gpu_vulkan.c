@@ -3072,14 +3072,20 @@ static int xp_init(Vulkan *v, const Model *m, size_t used, double *mb) {
             o = p->toff[l * 3 + 2] + ((p->tm[l * 3 + 2].gpu_row * (size_t)ws[2]->rows + 255) & ~(size_t)255);
         }
         for (int k = 0; k < 3 && ok && !t->ik; k++) {
-            /* Qwen4's IQ experts as nibbles, as Inkling's */
-            ok = vmat_init(&p->tm[l * 3 + k], ws[k], ws[k]->data) || (t->q4 && vmat_init_iq(&p->tm[l * 3 + k], ws[k], ws[k]->data));
+            /* Qwen4's IQ experts as nibbles, as Inkling's; the other types (IQ4_XS, Q5_K) as Q8_0 */
+            ok = vmat_init(&p->tm[l * 3 + k], ws[k], ws[k]->data) ||
+                 (t->q4 && (vmat_init_iq(&p->tm[l * 3 + k], ws[k], ws[k]->data) ||
+                            vmat_init_requant(&p->tm[l * 3 + k], ws[k], ws[k]->data)));
             p->toff[l * 3 + k] = o;
             o += (p->tm[l * 3 + k].gpu_row * (size_t)ws[k]->rows + 255) & ~(size_t)255;
         }
         if (o > p->slot_bytes) p->slot_bytes = o;
     }
-    if (t->ik && !nok) ok = 0;
+    if ((t->ik && !nok) || !p->slot_bytes) ok = 0;
+    if (!ok) {   /* a type the GPU cannot read: the experts stay on the CPU */
+        xp_free(v);
+        return 0;
+    }
     size_t weights = 0;
     for (int i = 0; i < v->nmats; i++)
         if (v->mats[i].nparts) weights += v->mats[i].gpu_row * (size_t)v->mats[i].rows;
