@@ -190,6 +190,8 @@ page to try it in the browser.
   tool, which one, which language or topic, is the draft answer safe to send.
 
 ## Done
+- v0.9.4.1: Qwen4 files whose routed experts mix types (UD-Q4_K_M: IQ4_XS, Q5_K) no longer
+  crash on Vulkan: those types go up to the VRAM expert cache as Q8_0, or stay on the CPU.
 - v0.9.4: opencode. A ready-made configuration (`opencode/`) with short instructions and four tools
   off (4,600 prompt tokens instead of 17,000); stored conversations always keep the checkpoint
   where the first user message starts, so a new agent session reuses the instructions and tools
