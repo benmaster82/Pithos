@@ -1780,6 +1780,10 @@ Planned improvements, in order of priority, are in [ROADMAP.md](ROADMAP.md).
 Pithos is released under the [MIT License](LICENSE). The license covers the engine's code only; the
 model weights keep their own license.
 
+## Contributing
+Bug reports, measurements from your hardware and pull requests are welcome: see
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Credits
 The quantized block formats and the perplexity method are compatible with ggml/llama.cpp (MIT). The
 vectorized `exp` approximation follows `ggml_v_expf`. The model architecture and weights are by
