@@ -180,6 +180,7 @@ static bool can_read(const std::wstring &path, DWORD *err) {
 static std::string read_tail(const std::wstring &path, size_t max);
 void gpu_probe(void);   // gpu_probe.cpp
 void mic_probe(const std::wstring &local);   // mic_probe.cpp
+void disk_probe(const std::wstring &local);   // disk_probe.cpp
 // the UI thread's dispatcher, set before the server thread starts (the probe asks for the
 // microphone there: other threads see no CoreWindow and no view dispatcher)
 Windows::UI::Core::CoreDispatcher g_ui_dispatcher{ nullptr };
@@ -202,6 +203,7 @@ static void server_thread(std::wstring local) {
 
     if (GetFileAttributesW((local + L"\\gpu-probe").c_str()) != INVALID_FILE_ATTRIBUTES) gpu_probe();
     if (GetFileAttributesW((local + L"\\mic-probe").c_str()) != INVALID_FILE_ATTRIBUTES) mic_probe(local);
+    if (GetFileAttributesW((local + L"\\disk-probe").c_str()) != INVALID_FILE_ATTRIBUTES) disk_probe(local);
 
     // wait for the model: it can be uploaded while the app is running, so it is only used
     // once its size stops changing between two checks and it can be opened for reading (the
