@@ -25,6 +25,10 @@ Dx *dx_create(const Model *m, int device, char *info, int infolen) {
 void dx_destroy(Dx *d) { (void)d; }
 int dx_has(const Dx *d, const uint8_t *w) { (void)d; (void)w; return 0; }
 int dx_matmul(Dx *d, const DxJob *jobs, int n) { (void)d; (void)jobs; (void)n; return 0; }
+int dx_experts_init(Dx *d, const Model *m, size_t bytes) { (void)d; (void)m; (void)bytes; return 0; }
+int dx_expert_slots(const Dx *d, int l, int *first) { (void)d; (void)l; *first = 0; return 0; }
+int dx_expert_put(Dx *d, int l, int e, int s) { (void)d; (void)l; (void)e; (void)s; return 0; }
+void dx_expert_clear(Dx *d, int s) { (void)d; (void)s; }
 int dx_dense_init(Dx *d, const Model *m, int n_ctx, int n_batch, char *info, int infolen) {
     (void)d; (void)m; (void)n_ctx; (void)n_batch;
     snprintf(info, (size_t)infolen, "Direct3D 12 needs Windows");
@@ -85,6 +89,22 @@ typedef struct {
     uint8_t *map;                   /* upload / readback heaps stay mapped */
 } DxBuf;
 
+/* the routed experts in GPU slots (dx_experts_init): one class of slots per expert size, layers of
+ * the same size share it */
+typedef struct {
+    int nl, E, nslots, narena;
+    DxMat (*mat)[3];                /* [layer][gate, up, down]: host = expert 0's slice, va = offset in a slot */
+    size_t (*stride)[3];            /* bytes between two experts' slices in the file */
+    size_t *bytes;                  /* [layer]: its experts' size on the GPU, 0 if not a MoE layer */
+    int *first, *count;             /* [layer]: the slots of its class */
+    int *slot_of;                   /* [layer][expert]: its slot, or -1 */
+    int *owner;                     /* [slot]: layer * E + expert, or -1 */
+    ID3D12Resource **slot_res;      /* [slot]: its arena, and where it starts there */
+    size_t *slot_off;
+    ID3D12Resource **arena;
+    DxBuf stage;
+} DxExperts;
+
 struct Dx {
     HMODULE lib;
     ID3D12Device *dev;
@@ -100,6 +120,7 @@ struct Dx {
     int nmats, broken;
     DxBuf up, x, o, rb;             /* upload, activations, results, readback */
     struct DxDense *dense;          /* whole-token decoding, or NULL */
+    DxExperts *xp;                  /* routed experts in GPU slots, or NULL */
 };
 
 typedef HRESULT(WINAPI *CreateDevice_t)(IUnknown *, D3D_FEATURE_LEVEL, REFIID, void **);
@@ -414,6 +435,7 @@ static IDXGIAdapter1 *pick_adapter(int want, char *name, int namelen) {
 }
 
 static void dense_free(Dx *d);
+static void experts_free(Dx *d);
 
 Dx *dx_create(const Model *m, int device, char *info, int infolen) {
     info[0] = 0;
@@ -502,6 +524,7 @@ void dx_destroy(Dx *d) {
     buf_free(&d->o);
     buf_free(&d->rb);
     dense_free(d);
+    experts_free(d);
     for (int k = 0; k < N_KERNELS; k++) {
         if (d->pso[k]) ID3D12PipelineState_Release(d->pso[k]);
         if (d->pso_mv[k]) ID3D12PipelineState_Release(d->pso_mv[k]);
@@ -518,18 +541,201 @@ void dx_destroy(Dx *d) {
     free(d);
 }
 
-int dx_has(const Dx *d, const uint8_t *w) { return d && !d->broken && find_mat(d, w) != NULL; }
+/* ------------------------------------------------------------------ routed experts in slots
+ *
+ * A slot holds one expert's gate, up and down slices in GPU layout, at the offsets of
+ * DxExperts.mat (the same for every slot of a layer). Layers whose experts have the same size
+ * share a class of slots, in arenas of whole slots; the bytes are shared among the classes as
+ * their experts' bytes are, so that a model of mixed types loses no room to the largest. */
 
-#define MAX_DX_JOBS 16
+#define ARENA_BYTES (256u << 20)
+#define GPU_KEEP_BYTES ((size_t)256 << 20)
+
+static void experts_free(Dx *d) {
+    DxExperts *p = d->xp;
+    if (!p) return;
+    for (int i = 0; i < p->narena; i++) ID3D12Resource_Release(p->arena[i]);
+    free(p->arena);
+    free(p->mat);
+    free(p->stride);
+    free(p->bytes);
+    free(p->first);
+    free(p->count);
+    free(p->slot_of);
+    free(p->owner);
+    free(p->slot_res);
+    free(p->slot_off);
+    buf_free(&p->stage);
+    free(p);
+    d->xp = NULL;
+}
+
+/* n more slots of sz bytes, in new arenas; returns how many were made */
+static int add_slots(Dx *d, size_t sz, int n) {
+    DxExperts *p = d->xp;
+    int per = sz < ARENA_BYTES ? (int)(ARENA_BYTES / sz) : 1, made = 0;
+    while (made < n) {
+        const int k = n - made < per ? n - made : per;
+        ID3D12Resource *r = buffer(d, D3D12_HEAP_TYPE_DEFAULT, sz * (size_t)k, D3D12_RESOURCE_STATE_COMMON, 0);
+        if (!r && per > 1) {   /* smaller arenas, in case the memory left is in pieces */
+            per /= 2;
+            continue;
+        }
+        if (!r) break;
+        p->arena = realloc(p->arena, sizeof(*p->arena) * (size_t)(p->narena + 1));
+        p->arena[p->narena++] = r;
+        p->slot_res = realloc(p->slot_res, sizeof(*p->slot_res) * (size_t)(p->nslots + k));
+        p->slot_off = realloc(p->slot_off, sizeof(*p->slot_off) * (size_t)(p->nslots + k));
+        for (int i = 0; i < k; i++) {
+            p->slot_res[p->nslots + i] = r;
+            p->slot_off[p->nslots + i] = sz * (size_t)i;
+        }
+        p->nslots += k;
+        made += k;
+    }
+    return made;
+}
+
+int dx_experts_init(Dx *d, const Model *m, size_t bytes) {
+    if (!d || d->broken || !m->n_expert) return 0;
+    DxExperts *p = (DxExperts *)calloc(1, sizeof(DxExperts));
+    d->xp = p;
+    p->nl = m->n_layer;
+    p->E = m->n_expert;
+    p->mat = calloc((size_t)p->nl, sizeof(*p->mat));
+    p->stride = calloc((size_t)p->nl, sizeof(*p->stride));
+    p->bytes = calloc((size_t)p->nl, sizeof(*p->bytes));
+    p->first = calloc((size_t)p->nl, sizeof(*p->first));
+    p->count = calloc((size_t)p->nl, sizeof(*p->count));
+    size_t all = 0, big = 0;
+    for (int l = 0; l < p->nl; l++) {
+        const Layer *L = &m->layers[l];
+        if (!L->is_moe) continue;
+        const Mat *ws[3] = {&L->gate_exps, &L->up_exps, &L->down_exps};
+        size_t off = 0;
+        for (int k = 0; k < 3; k++) {
+            const int kernel = ws[k]->type == GGML_Q4_K ? K_Q4_K : ws[k]->type == GGML_Q6_K ? K_Q6_K : -1;
+            if (!ws[k]->data || kernel < 0 || ws[k]->cols % QK_K) { experts_free(d); return 0; }
+            DxMat *x = &p->mat[l][k];
+            x->host = ws[k]->data;
+            x->kernel = kernel;
+            x->rows = ws[k]->rows;
+            x->K = ws[k]->cols;
+            x->row_bytes = ws[k]->row_bytes;
+            x->gpu_row = kernel == K_Q6_K ? (size_t)(x->K / QK_K) * Q6K_GPU_BYTES : x->row_bytes;
+            x->va = off;   /* in the slot */
+            p->stride[l][k] = ws[k]->expert_stride;
+            off += (x->gpu_row * (size_t)x->rows + 255) & ~(size_t)255;
+        }
+        p->bytes[l] = off;
+        all += off;
+        if (off > big) big = off;
+    }
+    /* room kept for dx_matmul's buffers, which grow with the batches: the slots must not take it */
+    ID3D12Resource *keep = buffer(d, D3D12_HEAP_TYPE_DEFAULT, GPU_KEEP_BYTES, D3D12_RESOURCE_STATE_COMMON, 0);
+    for (int l = 0; l < p->nl; l++) {
+        if (!p->bytes[l] || p->count[l]) continue;
+        size_t share = 0;   /* this class's experts, of all of them */
+        for (int k = l; k < p->nl; k++)
+            if (p->bytes[k] == p->bytes[l]) share += p->bytes[k];
+        int want = (int)((double)bytes * share / all / p->bytes[l]);
+        if (want < p->E) want = p->E;   /* a prompt chunk can need every expert of a layer at once */
+        const int first = p->nslots, n = add_slots(d, p->bytes[l], want);
+        fprintf(stderr, "Direct3D 12: %d of %d expert slots of %.2f MB%s\n", n, want, p->bytes[l] / 1048576.0,
+                n < want ? " (no more GPU memory)" : "");
+        if (n < p->E) break;
+        for (int k = l; k < p->nl; k++)
+            if (p->bytes[k] == p->bytes[l]) {
+                p->first[k] = first;
+                p->count[k] = n;
+            }
+    }
+    if (keep) ID3D12Resource_Release(keep);
+    for (int l = 0; l < p->nl; l++)
+        if (p->bytes[l] && p->count[l] < p->E) { experts_free(d); return 0; }
+    if (!buf_reserve(d, &p->stage, D3D12_HEAP_TYPE_UPLOAD, big)) { experts_free(d); return 0; }
+    p->slot_of = (int *)malloc(sizeof(int) * (size_t)p->nl * p->E);
+    p->owner = (int *)malloc(sizeof(int) * (size_t)p->nslots);
+    for (int i = 0; i < p->nl * p->E; i++) p->slot_of[i] = -1;
+    for (int i = 0; i < p->nslots; i++) p->owner[i] = -1;
+    return p->nslots;
+}
+
+int dx_expert_slots(const Dx *d, int l, int *first) {
+    const DxExperts *p = d ? d->xp : NULL;
+    if (!p || l < 0 || l >= p->nl) return 0;
+    *first = p->first[l];
+    return p->count[l];
+}
+
+static D3D12_GPU_VIRTUAL_ADDRESS slot_va(const DxExperts *p, int s) {
+    return ID3D12Resource_GetGPUVirtualAddress(p->slot_res[s]) + p->slot_off[s];
+}
+
+void dx_expert_clear(Dx *d, int s) {
+    DxExperts *p = d ? d->xp : NULL;
+    if (!p || s < 0 || s >= p->nslots) return;
+    if (p->owner[s] >= 0) p->slot_of[p->owner[s]] = -1;
+    p->owner[s] = -1;
+}
+
+int dx_expert_put(Dx *d, int l, int e, int s) {
+    DxExperts *p = d ? d->xp : NULL;
+    if (!p || d->broken || s < p->first[l] || s >= p->first[l] + p->count[l]) return 0;
+    dx_expert_clear(d, s);
+    for (int k = 0; k < 3; k++) {
+        DxMat x = p->mat[l][k];
+        x.host += (size_t)e * p->stride[l][k];
+        pack_rows(&x, 0, x.rows, p->stage.map + x.va);
+        ID3D12GraphicsCommandList_CopyBufferRegion(d->cl, p->slot_res[s], p->slot_off[s] + x.va, p->stage.res, x.va,
+                                                   x.gpu_row * (size_t)x.rows);
+    }
+    if (!submit(d)) {
+        d->broken = 1;
+        fprintf(stderr, "Direct3D 12: the GPU stopped responding, continuing on the CPU\n");
+        return 0;
+    }
+    p->owner[s] = l * p->E + e;
+    p->slot_of[l * p->E + e] = s;
+    return 1;
+}
+
+/* the slice at w of an expert in a slot, as a matrix there */
+static int expert_mat(const Dx *d, const uint8_t *w, DxMat *out) {
+    const DxExperts *p = d->xp;
+    for (int l = 0; p && l < p->nl; l++)
+        for (int k = 0; k < 3; k++) {
+            const DxMat *x = &p->mat[l][k];
+            const size_t st = p->stride[l][k];
+            if (!x->host || w < x->host || w >= x->host + st * (size_t)p->E) continue;
+            const size_t rel = (size_t)(w - x->host);
+            const int s = rel % st ? -1 : p->slot_of[l * p->E + (int)(rel / st)];
+            if (s < 0) return 0;
+            *out = *x;
+            out->host = w;
+            out->va = slot_va(p, s) + x->va;
+            return 1;
+        }
+    return 0;
+}
+
+int dx_has(const Dx *d, const uint8_t *w) {
+    DxMat x;
+    return d && !d->broken && (find_mat(d, w) != NULL || expert_mat(d, w, &x));
+}
+
+#define MAX_DX_JOBS 128
 
 int dx_matmul(Dx *d, const DxJob *jobs, int n) {
     if (!d || d->broken || n < 1 || n > MAX_DX_JOBS) return 0;
     const DxMat *mat[MAX_DX_JOBS];
+    DxMat xm[MAX_DX_JOBS];   /* experts in slots */
     size_t xoff[MAX_DX_JOBS], ooff[MAX_DX_JOBS];
     int fresh[MAX_DX_JOBS];
     size_t xbytes = 0, obytes = 0;
     for (int i = 0; i < n; i++) {
         mat[i] = find_mat(d, jobs[i].w);
+        if (!mat[i] && expert_mat(d, jobs[i].w, &xm[i])) mat[i] = &xm[i];
         if (!mat[i]) return 0;
         /* jobs that read the same activations share one copy */
         fresh[i] = 1;
@@ -546,8 +752,11 @@ int dx_matmul(Dx *d, const DxJob *jobs, int n) {
         obytes += ((size_t)jobs[i].nt * (size_t)mat[i]->rows * 4 + 255) & ~(size_t)255;
     }
     if (!buf_reserve(d, &d->up, D3D12_HEAP_TYPE_UPLOAD, xbytes) || !buf_reserve(d, &d->x, D3D12_HEAP_TYPE_DEFAULT, xbytes) ||
-        !buf_reserve(d, &d->o, D3D12_HEAP_TYPE_DEFAULT, obytes) || !buf_reserve(d, &d->rb, D3D12_HEAP_TYPE_READBACK, obytes))
+        !buf_reserve(d, &d->o, D3D12_HEAP_TYPE_DEFAULT, obytes) || !buf_reserve(d, &d->rb, D3D12_HEAP_TYPE_READBACK, obytes)) {
+        static int told;
+        if (!told++) fprintf(stderr, "Direct3D 12: no GPU memory for a batch of %.1f MB: the CPU computes it\n", (xbytes + obytes) / 1048576.0);
         return 0;
+    }
     for (int i = 0; i < n; i++) {
         if (!fresh[i]) continue;
         const size_t nbk = (size_t)(mat[i]->K / QK_K), row = nbk * Q8_BYTES;

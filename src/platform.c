@@ -48,9 +48,10 @@ const char *map_file_error(void) { return map_err; }
  * written only while a model loads, before other threads read them */
 #define MAX_IMAGES 32
 static struct { uint8_t *base; uint64_t size; void *file; int fd; } images[MAX_IMAGES];
-static int sparse_on;
+static int sparse_on, map_oom;
 
 void map_set_sparse(int on) { sparse_on = on; }
+int map_out_of_memory(void) { return map_oom; }
 
 static int image_of(const void *addr) {
     for (int i = 0; i < MAX_IMAGES; i++)
@@ -185,17 +186,22 @@ int map_read(const void *addr, void *dst, size_t len) {
         ov.Offset = (DWORD)off;
         ov.OffsetHigh = (DWORD)(off >> 32);
         DWORD want = len - at > (64u << 20) ? (64u << 20) : (DWORD)(len - at), got = 0;
-        if (!ReadFile((HANDLE)images[i].file, (uint8_t *)dst + at, want, &got, &ov) || !got) return 0;
+        if (!ReadFile((HANDLE)images[i].file, (uint8_t *)dst + at, want, &got, &ov) || !got) return map_fail("read");
         at += got;
     }
     return 1;
 }
 
 int map_load(const void *addr, size_t len) {
+    map_oom = 0;
     if (image_of(addr) < 0 || !len) return image_of(addr) >= 0;
     const uintptr_t pg = 4096, a = (uintptr_t)addr & ~(pg - 1), e = ((uintptr_t)addr + len + pg - 1) & ~(pg - 1);
     /* the pages it shares with its neighbours may hold their bytes already: committing them again keeps them */
-    return vm_alloc((void *)a, e - a, MEM_COMMIT, PAGE_READWRITE) && map_read(addr, (void *)addr, len);
+    if (!vm_alloc((void *)a, e - a, MEM_COMMIT, PAGE_READWRITE)) {
+        map_oom = 1;
+        return map_fail("memory");
+    }
+    return map_read(addr, (void *)addr, len);
 }
 
 void map_drop(const void *addr, size_t len) {
@@ -362,7 +368,12 @@ int map_load(const void *addr, size_t len) {
     if (image_of(addr) < 0 || !len) return image_of(addr) >= 0;
     const uintptr_t pg = (uintptr_t)sysconf(_SC_PAGESIZE), a = (uintptr_t)addr & ~(pg - 1),
                     e = ((uintptr_t)addr + len + pg - 1) & ~(pg - 1);
-    return !mprotect((void *)a, e - a, PROT_READ | PROT_WRITE) && map_read(addr, (void *)addr, len);
+    map_oom = 0;
+    if (mprotect((void *)a, e - a, PROT_READ | PROT_WRITE)) {
+        map_oom = errno == ENOMEM;
+        return map_fail("memory");
+    }
+    return map_read(addr, (void *)addr, len);
 }
 
 void map_drop(const void *addr, size_t len) {

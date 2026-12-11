@@ -55,6 +55,8 @@ int  map_file(MappedFile *mf, const char *path);
 void map_set_sparse(int on);
 /* read [addr, addr+len) of a sparse image from its file (1 = done) */
 int  map_load(const void *addr, size_t len);
+/* whether the last map_load failed for want of memory (not of the file) */
+int  map_out_of_memory(void);
 /* the memory of the pages wholly inside [addr, addr+len) of a sparse image goes back to the system */
 void map_drop(const void *addr, size_t len);
 /* copy [addr, addr+len) of a sparse image from its file into dst, leaving the image as it is (1 = done) */

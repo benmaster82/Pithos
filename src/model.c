@@ -906,6 +906,11 @@ typedef struct XCache {
     const uint8_t *gone[512];   /* fixed weights left to the GPU's copy (ctx_drop_gpu_copies) */
     size_t gone_n[512];
     int n_gone;
+    /* experts on the Direct3D 12 GPU (ctx_experts_on_gpu): the cache holds GPU slots instead */
+    struct Dx *dx;
+    int *slot;                      /* [layer][expert]: its slot or -1 */
+    int *first;                     /* [layer]: the first slot of its class (dx_expert_slots) */
+    int *free_slot, *nfree;         /* a class's free slots from free_slot[first], nfree[first] of them */
 } XCache;
 
 void model_free(Model *m) {
@@ -913,7 +918,13 @@ void model_free(Model *m) {
     free(m->owned);
     free(m->ik_loop);
     free(m->layers);
-    if (m->xc) free(m->xc->last);
+    if (m->xc) {
+        free(m->xc->last);
+        free(m->xc->slot);
+        free(m->xc->first);
+        free(m->xc->free_slot);
+        free(m->xc->nfree);
+    }
     free(m->xc);
     gguf_close(&m->gguf);
     memset(m, 0, sizeof(*m));
@@ -1444,8 +1455,8 @@ static void mm_task(void *ctx, int task, int tid) {
 
 /* the whole batch on the Direct3D 12 GPU, if every job is a quantized matmul it holds over enough tokens */
 static int dx_run(Context *c) {
-    DxJob dj[16];
-    if (!c->dx || c->njobs > 16) return 0;
+    DxJob dj[128];   /* up to the gate and up of 64 experts in slots (a prompt chunk) */
+    if (!c->dx || c->njobs > 128) return 0;
     for (int ji = 0; ji < c->njobs; ji++) {
         const MatJob *j = &c->jobs[ji];
         if (!j->xq || j->nt < c->dx_min || !dx_has(c->dx, j->w)) return 0;
@@ -1563,7 +1574,7 @@ static void weights_back(Context *c) {
         for (int i = 0; i < x->n_gone; i++) {
             if (c->jobs[ji].w < x->gone[i] || c->jobs[ji].w >= x->gone[i] + x->gone_n[i]) continue;
             if (!map_load(x->gone[i], x->gone_n[i])) {
-                fprintf(stderr, "error: cannot read weights back from the model file (was its drive removed?)\n");
+                fprintf(stderr, "error: cannot read weights back from the model file (%s)\n", map_file_error());
                 exit(1);
             }
             x->gone[i] = x->gone[--x->n_gone];
@@ -1572,11 +1583,39 @@ static void weights_back(Context *c) {
         }
 }
 
+static void experts_back(Context *c, int load);
+
+/* --stream-experts with GPU slots: the jobs whose weights the GPU holds run there, then the
+ * others (experts of the RAM tier) on the CPU; 0 if the batch is not split that way */
+static int split_run(Context *c) {
+    DxJob dj[128];
+    MatJob cpu[MAX_JOBS];
+    int ng = 0, nc = 0;
+    for (int ji = 0; ji < c->njobs; ji++) {
+        const MatJob *j = &c->jobs[ji];
+        if (ng < 128 && j->xq && j->nt >= c->dx_min && dx_has(c->dx, j->w)) {
+            DxJob d = {j->w, j->xq, j->xstride, j->nt, j->out, j->ostride};
+            dj[ng++] = d;
+        } else {
+            cpu[nc++] = *j;
+        }
+    }
+    if (!ng || !nc || !dx_matmul(c->dx, dj, ng)) return 0;   /* all on one side: as usual */
+    memcpy(c->jobs, cpu, sizeof(MatJob) * (size_t)nc);
+    c->njobs = nc;
+    cpu_run(c);
+    return 1;
+}
+
 static void job_run(Context *c, int cat) {
     double t0 = time_sec();
-    if (!dx_run(c) && !vk_run(c) && !cl_run(c)) {
-        if (c->m->xc && c->m->xc->n_gone) weights_back(c);
+    const XCache *xs = c->m->xc;
+    if (!(xs && xs->dx && split_run(c)) && !dx_run(c) && !vk_run(c) && !cl_run(c)) {
+        const XCache *x = c->m->xc;
+        if (x && x->n_gone) weights_back(c);
+        if (x && x->dx) experts_back(c, 1);
         cpu_run(c);
+        if (x && x->dx) experts_back(c, 0);
     }
     const double dt = time_sec() - t0;
     c->stats.t_matmul += dt;
@@ -2099,6 +2138,65 @@ static int expert_io(const Layer *L, int e, int load) {
     return 1;
 }
 
+int ctx_experts_on_gpu(Context *c) {
+    XCache *x = c->m->xc;
+    if (!x || !c->dx) return 0;
+    const int n = dx_experts_init(c->dx, c->m, x->cap);
+    if (!n) return 0;
+    const int N = c->m->n_layer * c->m->n_expert;
+    x->slot = (int *)malloc(sizeof(int) * (size_t)N);
+    x->first = (int *)calloc((size_t)c->m->n_layer, sizeof(int));
+    x->free_slot = (int *)malloc(sizeof(int) * (size_t)n);
+    x->nfree = (int *)calloc((size_t)n, sizeof(int));
+    for (int j = 0; j < N; j++) x->slot[j] = -1;
+    size_t gpu = 0;
+    for (int l = 0; l < c->m->n_layer; l++) {
+        int first = 0;
+        const int count = dx_expert_slots(c->dx, l, &first);
+        x->first[l] = first;
+        if (!count || x->nfree[first]) continue;   /* not a MoE layer, or its class is set already */
+        for (int s = 0; s < count; s++) x->free_slot[first + s] = first + s;
+        x->nfree[first] = count;
+        gpu += (size_t)count * expert_bytes(&c->m->layers[l]);
+    }
+    x->cap = x->cap > gpu ? x->cap - gpu : 0;   /* the rest of --stream-experts: experts in RAM, for the CPU */
+    x->dx = c->dx;
+    return n;
+}
+
+/* the bytes of the expert slice starting at w (a job's weights) and its expert (layer * E + e),
+ * or 0 if w is not one */
+static size_t expert_slice(const Model *m, const uint8_t *w, int *j) {
+    for (int l = 0; l < m->n_layer; l++) {
+        const Layer *L = &m->layers[l];
+        if (!L->is_moe) continue;
+        const Mat *ws[3] = { &L->gate_exps, &L->up_exps, &L->down_exps };
+        for (int k = 0; k < 3; k++) {
+            const size_t st = ws[k]->expert_stride;
+            if (!ws[k]->data || w < ws[k]->data || w >= ws[k]->data + st * (size_t)m->n_expert || (size_t)(w - ws[k]->data) % st)
+                continue;
+            *j = l * m->n_expert + (int)((size_t)(w - ws[k]->data) / st);
+            return st;
+        }
+    }
+    return 0;
+}
+
+/* experts in GPU slots have no RAM copy: a batch the CPU computes after all reads them (load),
+ * and lets them go after (!load); those of the RAM tier stay */
+static void experts_back(Context *c, int load) {
+    for (int ji = 0; ji < c->njobs; ji++) {
+        int j = 0;
+        const size_t n = expert_slice(c->m, c->jobs[ji].w, &j);
+        if (!n || c->m->xc->slot[j] < 0) continue;
+        if (!load) map_drop(c->jobs[ji].w, n);
+        else if (!map_load(c->jobs[ji].w, n)) {
+            fprintf(stderr, "error: cannot read an expert from the model file (%s)\n", map_file_error());
+            exit(1);
+        }
+    }
+}
+
 int model_stream_experts(Model *m, size_t cap_bytes) {
     if (!m->gguf.mf.sparse || !m->n_expert) return 0;
     XCache *x = (XCache *)calloc(1, sizeof(XCache));
@@ -2108,13 +2206,35 @@ int model_stream_experts(Model *m, size_t cap_bytes) {
     return 1;
 }
 
+/* The least recently used expert out, not one of the group being read (the current stamp): with GPU
+ * slots, one in the slots of class f or in RAM (ram: in RAM only). 0 if there is none. */
+static int evict_one(const Model *m, int f, int ram) {
+    XCache *x = m->xc;
+    const int E = m->n_expert;
+    int v = -1;
+    for (int j = 0; j < m->n_layer * E; j++)
+        if (x->last[j] && x->last[j] != x->stamp && (!x->dx || x->slot[j] < 0 || (!ram && x->first[j / E] == f)) &&
+            (v < 0 || x->last[j] - x->stamp < x->last[v] - x->stamp)) v = j;
+    if (v < 0) return 0;
+    if (x->dx && x->slot[v] >= 0) {   /* its RAM copy left when its slot got it */
+        dx_expert_clear(x->dx, x->slot[v]);
+        x->free_slot[f + x->nfree[f]++] = x->slot[v];
+        x->slot[v] = -1;
+    } else {
+        expert_io(&m->layers[v / E], v % E, 0);
+        x->used -= expert_bytes(&m->layers[v / E]);
+    }
+    x->last[v] = 0;
+    return 1;
+}
+
 /* the n experts es of layer l in memory, read from the file if they are not: those in memory
  * first count as used, so that reading the others does not push them out */
 static void experts_need(Context *c, int l, const int *es, int n) {
     const Model *m = c->m;
     XCache *x = m->xc;
     const Layer *L = &m->layers[l];
-    const int E = m->n_expert, NL = m->n_layer;
+    const int E = m->n_expert;
     const size_t sz = expert_bytes(L);
     if (!++x->stamp) x->stamp = 1;
     int miss[MAX_EXPERT], nm = 0;
@@ -2125,22 +2245,29 @@ static void experts_need(Context *c, int l, const int *es, int n) {
     }
     if (!nm) return;
     const double t0 = time_sec();
+    /* With GPU slots, two tiers: the slots of this layer's class, then the RAM (cap bytes, the CPU
+     * computes those). The least recently used expert that frees either goes, not one of this group. */
+    const int f = x->dx ? x->first[l] : 0;
     for (int i = 0; i < nm; i++) {
-        while (x->used + sz > x->cap) {   /* the least recently used one out (not one of this group) */
-            int v = -1;
-            for (int j = 0; j < NL * E; j++)
-                if (x->last[j] && x->last[j] != x->stamp && (v < 0 || x->last[j] - x->stamp < x->last[v] - x->stamp)) v = j;
-            if (v < 0) break;
-            expert_io(&m->layers[v / E], v % E, 0);
-            x->used -= expert_bytes(&m->layers[v / E]);
-            x->last[v] = 0;
+        while (!(x->dx && x->nfree[f]) && x->used + sz > x->cap && evict_one(m, f, 0)) {}
+        while (!expert_io(L, miss[i], 1)) {
+            /* the memory ends before the budget: the RAM tier stays as large as it is now */
+            if (!map_out_of_memory() || !evict_one(m, f, 1)) {
+                fprintf(stderr, "error: cannot read expert %d of layer %d from the model file (%s)\n", miss[i], l, map_file_error());
+                exit(1);
+            }
+            if (x->cap > x->used) fprintf(stderr, "note: the memory ends at %.0f MB of experts in RAM: no more of them there\n", x->used / 1048576.0);
+            x->cap = x->used;
         }
-        if (!expert_io(L, miss[i], 1)) {
-            fprintf(stderr, "error: cannot read expert %d of layer %d from the model file (was its drive removed?)\n", miss[i], l);
-            exit(1);
+        const int j = l * E + miss[i];
+        x->last[j] = x->stamp;
+        if (x->dx && x->nfree[f]) {   /* into a GPU slot, then out of the RAM */
+            x->slot[j] = x->free_slot[f + --x->nfree[f]];
+            dx_expert_put(x->dx, l, miss[i], x->slot[j]);   /* if the GPU fails, the CPU reads it again (experts_back) */
+            expert_io(L, miss[i], 0);
+        } else {
+            x->used += sz;
         }
-        x->last[(size_t)l * E + miss[i]] = x->stamp;
-        x->used += sz;
         c->stats.xc_misses++;
         c->stats.xc_bytes += (double)sz;
     }
@@ -3273,7 +3400,7 @@ static void ple_gather(Context *c, int n) {
             uint8_t raw[1024];   /* read on demand (--stream-experts): the row from the file */
             if (m->xc && m->ple_table.row_bytes <= sizeof(raw)) {
                 if (!map_read(row, raw, m->ple_table.row_bytes)) {
-                    fprintf(stderr, "error: cannot read the n-gram table from the model file (was its drive removed?)\n");
+                    fprintf(stderr, "error: cannot read the n-gram table from the model file (%s)\n", map_file_error());
                     exit(1);
                 }
                 row = raw;

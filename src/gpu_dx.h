@@ -34,6 +34,19 @@ int dx_has(const Dx *d, const uint8_t *w);
  * Returns 0 if the GPU failed: nothing was written and the caller computes them on the CPU. */
 int dx_matmul(Dx *d, const DxJob *jobs, int n);
 
+/* ---- routed experts in GPU memory (--stream-experts): slots of one expert each, which the model's
+ * expert cache fills and empties; dx_has / dx_matmul then also take the gate, up and down slices of
+ * an expert in a slot. Returns the number of slots in at most `bytes`, 0 if the experts' types do
+ * not suit the GPU kernels (Q4_K, Q6_K) or no memory is left. */
+int  dx_experts_init(Dx *d, const Model *m, size_t bytes);
+/* the slots layer l's experts can go to: count of them from *first (layers whose experts have the
+ * same size share them) */
+int  dx_expert_slots(const Dx *d, int l, int *first);
+/* expert e of layer l into slot s, from its slices in host memory (they must be there); 0 if the GPU failed */
+int  dx_expert_put(Dx *d, int l, int e, int s);
+/* slot s holds no expert any more */
+void dx_expert_clear(Dx *d, int s);
+
 /* ---- whole forward pass (models without experts): every step of a token or of a prompt chunk
  * on the GPU, which keeps its own KV cache ([n_attn][n_ctx][kvd] f16, like the CPU) and
  * convolution state. */

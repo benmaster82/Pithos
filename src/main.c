@@ -363,6 +363,11 @@ static Dx *start_dx(const Model *m, Context *ctx, int device, char *info, int le
             const size_t n = strlen(info);
             snprintf(info + n, (size_t)len - n, "\n%.0f MB of them freed from the memory (--stream-experts)", freed / 1048576.0);
         }
+        const int slots = ctx_experts_on_gpu(ctx);
+        if (slots) {
+            const size_t n = strlen(info);
+            snprintf(info + n, (size_t)len - n, "\nthe routed experts on the GPU too: %d of them at a time, read from the file when needed", slots);
+        }
     }
     return d;
 }
