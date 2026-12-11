@@ -121,6 +121,7 @@ typedef struct {
     Layer *layers;
     int n_attn, n_conv, n_delta;
     uint64_t bytes_per_token;       /* estimate of weight bytes touched per decoded token */
+    struct XCache *xc;              /* routed experts read on demand (model_stream_experts), or NULL */
 } Model;
 
 typedef struct Context Context;
@@ -135,6 +136,8 @@ typedef struct {
     uint64_t pred_hits, pred_total;     /* next-layer expert prediction accuracy */
     uint64_t gpu_experts;               /* expert evaluations served by the GPU */
     double t_gpu_wait;                  /* time spent waiting for GPU results */
+    uint64_t xc_hits, xc_misses;        /* experts read on demand: found in memory / read from the file */
+    double xc_bytes, t_xc_read;         /* the bytes read for them, and the time it took */
     uint64_t expert_hits[64 * 64];  /* [layer][expert] usage counters (first 64 layers) */
 } Stats;
 
@@ -153,6 +156,10 @@ int  model_load_lfm_part(Model *m, const char *path, const char *prefix, const c
 int  model_mat(Model *m, const char *name, Mat *mat, char *err, int errlen);
 const float *model_f32(Model *m, const char *name, int n, char *err, int errlen);
 void model_free(Model *m);
+/* A model opened as a sparse image (map_set_sparse) reads its routed experts from the file when a
+ * token needs them, keeping at most cap_bytes of them (the least recently used leave first).
+ * Returns 0 if the model is not sparse or has no routed experts. */
+int  model_stream_experts(Model *m, size_t cap_bytes);
 
 /* n_ctx: KV capacity in tokens; n_batch: max tokens per forward call chunk. */
 Context *ctx_create(Model *m, ThreadPool *pool, int n_ctx, int n_batch);

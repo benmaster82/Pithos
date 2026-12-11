@@ -137,6 +137,52 @@ static int read_tensors(const MappedFile *mf, Rd *r, uint64_t alignment, GGUFTen
     return 1;
 }
 
+/* A sparse image (map_set_sparse) holds only what was read: the header first, read in growing
+ * steps until it parses whole, then every tensor but those the model reads on demand
+ * (gguf_on_demand). */
+static int load_header(const MappedFile *mf) {
+    for (uint64_t have = 1u << 20;; have *= 4) {
+        if (have > mf->size) have = mf->size;
+        if (!map_load(mf->data, (size_t)have)) return 0;
+        Rd r = { mf->data + 4, mf->data + have, have >= 24 };
+        rd_u32(&r);
+        const uint64_t n_t = rd_u64(&r), n_kv = rd_u64(&r);
+        for (uint64_t i = 0; i < n_kv && r.ok; i++) {
+            const uint64_t kl = rd_u64(&r);
+            if (r.p + kl > r.end) r.ok = 0;
+            else r.p += kl;
+            skip_value(&r, rd_u32(&r));
+        }
+        for (uint64_t i = 0; i < n_t && r.ok; i++) {
+            const uint64_t nl = rd_u64(&r);
+            if (r.p + nl > r.end) { r.ok = 0; break; }
+            r.p += nl;
+            const uint32_t nd = rd_u32(&r);
+            for (uint32_t d = 0; d < nd && r.ok; d++) rd_u64(&r);
+            rd_u32(&r);
+            rd_u64(&r);
+        }
+        if (r.ok || have == mf->size) return 1;
+    }
+}
+
+int gguf_is_expert(const GGUFTensor *t) {
+    return t->n_dims == 3 && strstr(t->name, "_exps") != NULL;
+}
+
+int gguf_on_demand(const GGUFTensor *t) {
+    return gguf_is_expert(t) || !strcmp(t->name, "per_layer_token_embd.weight");
+}
+
+static int load_tensors(const GGUFTensor *ts, uint64_t n_t, char *err, int errlen) {
+    for (uint64_t i = 0; i < n_t; i++)
+        if (!gguf_on_demand(&ts[i]) && !map_load(ts[i].data, (size_t)ts[i].nbytes)) {
+            snprintf(err, errlen, "cannot read tensor %s from the file", ts[i].name);
+            return 0;
+        }
+    return 1;
+}
+
 /* the files 2..n of a split model, named like the first one ("...-00001-of-00003.gguf") */
 static int open_splits(GGUF *g, const char *path, int n_split, char *err, int errlen) {
     const size_t pl = strlen(path);
@@ -154,6 +200,7 @@ static int open_splits(GGUF *g, const char *path, int n_split, char *err, int er
         MappedFile *mf = &g->split[g->n_split];
         if (!map_file(mf, p)) { snprintf(err, errlen, "split model: cannot open/map '%s' (%s)", p, map_file_error()); return 0; }
         g->n_split++;
+        if (mf->sparse && !load_header(mf)) { snprintf(err, errlen, "'%s': cannot read its header", p); return 0; }
         Rd r = { mf->data, mf->data + mf->size, 1 };
         if (mf->size < 24 || memcmp(r.p, "GGUF", 4) != 0) { snprintf(err, errlen, "'%s' is not a GGUF file", p); return 0; }
         r.p += 4;
@@ -176,6 +223,7 @@ static int open_splits(GGUF *g, const char *path, int n_split, char *err, int er
         g->tensors = ts;
         memset(ts + g->n_tensors, 0, sizeof(GGUFTensor) * (size_t)n_t);
         if (!read_tensors(mf, &r, alignment, ts + g->n_tensors, n_t, err, errlen)) return 0;
+        if (mf->sparse && !load_tensors(ts + g->n_tensors, n_t, err, errlen)) return 0;
         g->n_tensors += n_t;
     }
     return 1;
@@ -184,6 +232,7 @@ static int open_splits(GGUF *g, const char *path, int n_split, char *err, int er
 int gguf_open(GGUF *g, const char *path, char *err, int errlen) {
     memset(g, 0, sizeof(*g));
     if (!map_file(&g->mf, path)) { snprintf(err, errlen, "cannot open/map '%s' (%s)", path, map_file_error()); return 0; }
+    if (g->mf.sparse && !load_header(&g->mf)) { snprintf(err, errlen, "cannot read the header of '%s'", path); goto fail; }
     Rd r = { g->mf.data, g->mf.data + g->mf.size, 1 };
     if (g->mf.size < 24 || memcmp(r.p, "GGUF", 4) != 0) { snprintf(err, errlen, "not a GGUF file"); goto fail; }
     r.p += 4;
@@ -214,6 +263,7 @@ int gguf_open(GGUF *g, const char *path, char *err, int errlen) {
     if (!r.ok) { snprintf(err, errlen, "corrupt GGUF metadata"); goto fail; }
     g->alignment = (uint64_t)gguf_get_int(g, "general.alignment", 32);
     if (!read_tensors(&g->mf, &r, g->alignment, g->tensors, g->n_tensors, err, errlen)) goto fail;
+    if (g->mf.sparse && !load_tensors(g->tensors, g->n_tensors, err, errlen)) goto fail;
 
     const int n_split = (int)gguf_get_int(g, "split.count", 1);
     if (n_split > 1 && !open_splits(g, path, n_split, err, errlen)) goto fail;

@@ -3047,7 +3047,7 @@ static void xp_free(Vulkan *v) {
 static int xp_init(Vulkan *v, const Model *m, size_t used, double *mb) {
     VDense *t = v->dense;
     const char *env = getenv("PITHOS_VK_EXPERT_MB");
-    if (v->props.deviceType != 2 && !env) return 0;
+    if ((v->props.deviceType != 2 && !env) || m->xc) return 0;   /* experts read on demand stay on the CPU */
     VExp *p = (VExp *)calloc(1, sizeof(VExp));
     t->xp = p;
     p->nl = m->n_layer;

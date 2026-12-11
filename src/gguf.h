@@ -54,6 +54,11 @@ typedef struct {
 /* A split model (split.count > 1) is opened from its first file: the others are mapped too and
  * their tensors join the list; the metadata is the first file's. */
 int  gguf_open(GGUF *g, const char *path, char *err, int errlen);
+/* a routed experts' tensor (3D *_exps) */
+int  gguf_is_expert(const GGUFTensor *t);
+/* a tensor a sparse image (map_set_sparse) leaves unread, for the model to read the parts it needs:
+ * the routed experts, and Qwen4's n-gram table (a few rows per token) */
+int  gguf_on_demand(const GGUFTensor *t);
 void gguf_close(GGUF *g);
 
 const GGUFKV *gguf_find(const GGUF *g, const char *key);

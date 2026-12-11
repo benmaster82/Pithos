@@ -48,6 +48,7 @@ typedef struct {
     int threads, n_ctx, n_batch, n_predict;
     int batch_set;                  /* -b given */
     int interactive, raw, bench, show_think, keep_think, prefetch, mlock, stats, verbose, ids;
+    int stream_mb;              /* --stream-experts: MB of routed experts in memory, the others read when needed */
     int gpu_auto, gpu_use;      /* --gpu auto (decided once the model is known) / the USE_* backends */
     int gpu_device, gpu_mem, gpu_dense, vk_device;
     int bench_pp, bench_tg;
@@ -260,6 +261,8 @@ static void usage(void) {
         "      --prefetch, --no-prefetch\n"
         "                          background read-ahead of experts (default: on if the model exceeds free RAM)\n"
         "      --mlock             try to lock the whole model in RAM\n"
+        "      --stream-experts MB keep at most MB of routed experts in memory, reading the others from the\n"
+        "                          file when a token needs them: a model larger than the memory (experts on the CPU)\n"
         "      --gpu B             which GPU backend does the work (default auto):\n"
         "                            auto    dense models (LFM3): Vulkan on a discrete NVIDIA GPU;\n"
         "                                    models with experts, or no such GPU: a dedicated OpenCL GPU,\n"
@@ -332,6 +335,10 @@ static void gpu_legacy(Args *a) {
 }
 
 static Gpu *start_cl(const Model *m, Context *ctx, const Args *a, int device, char *info, int len) {
+    if (m->xc) {   /* OpenCL keeps experts in VRAM, read from the whole mapping */
+        snprintf(info, (size_t)len, "not with --stream-experts");
+        return NULL;
+    }
     char prof[1100];
     snprintf(prof, sizeof(prof), "%s.pithos-experts", a->model);
     Gpu *g = gpu_create(m, device, a->gpu_mem, a->n_batch, a->gpu_dense ? a->n_ctx : 0, prof, info, len);
@@ -487,6 +494,7 @@ static int parse_args(int argc, char **argv, Args *a) {
         else if (!strcmp(s, "--vulkan")) { gpu_legacy(a); a->gpu_use |= USE_VK; }
         else if (!strcmp(s, "--vulkan-device")) { gpu_legacy(a); a->gpu_use |= USE_VK; a->vk_device = atoi(NEXT()); }
         else if (!strcmp(s, "--mlock")) a->mlock = 1;
+        else if (!strcmp(s, "--stream-experts")) a->stream_mb = atoi(NEXT());
         else if (!strcmp(s, "--kernels")) a->kernels = NEXT();
         else if (!strcmp(s, "--tokenize")) a->tokenize = NEXT();
         else if (!strcmp(s, "--ids")) a->ids = 1;
@@ -680,6 +688,11 @@ static void print_stats(Engine *e, double t_prompt, int n_prompt, double t_gen, 
     printf("\n[prompt: %d tok in %.2f s = %.1f tok/s | generation: %d tok in %.2f s = %.2f tok/s | context %d/%d]\n",
            n_prompt, t_prompt, n_prompt / (t_prompt > 0 ? t_prompt : 1e-9), n_gen, t_gen,
            n_gen / (t_gen > 0 ? t_gen : 1e-9), ctx_pos(e->ctx), ctx_n_ctx(e->ctx));
+    const Stats *xs = ctx_stats(e->ctx);
+    if (e->m->xc && xs->xc_hits + xs->xc_misses)
+        printf("[experts: %.1f%% already in memory | %.0f MB read from the file in %.2f s = %.0f MB/s]\n",
+               100.0 * xs->xc_hits / (xs->xc_hits + xs->xc_misses), xs->xc_bytes / 1048576.0, xs->t_xc_read,
+               xs->xc_bytes / 1048576.0 / (xs->t_xc_read > 0 ? xs->t_xc_read : 1e-9));
     if (e->a->stats) {
         Stats *st = ctx_stats(e->ctx);
         print_expert_coverage(e->m, st);
@@ -1052,7 +1065,14 @@ static int real_main(int argc, char **argv) {
     double t0 = time_sec();
     char err[256];
     Model m;
-    if (!model_load(&m, a.model, err, sizeof(err))) { fprintf(stderr, "error: %s\n", err); return 1; }
+    map_set_sparse(a.stream_mb > 0);   /* the fixed weights are read now, the experts when a token needs them */
+    const int loaded = model_load(&m, a.model, err, sizeof(err));
+    map_set_sparse(0);
+    if (!loaded) { fprintf(stderr, "error: %s\n", err); return 1; }
+    if (a.stream_mb > 0 && !model_stream_experts(&m, (size_t)a.stream_mb << 20)) {
+        fprintf(stderr, "error: --stream-experts needs a model with routed experts\n");
+        return 1;
+    }
     if (CHAT_IS_QWEN(chat_family(&m))) {
         /* Qwen3.6's and Qwen4's model cards, thinking mode: near-greedy sampling makes it repeat itself while it
          * reasons. The options given on the command line win. */
@@ -1109,10 +1129,19 @@ static int real_main(int argc, char **argv) {
         a.n_batch = a.n_ctx;
     }
     if (a.n_ctx > m.n_ctx_train) a.n_ctx = m.n_ctx_train;
-    if (si.avail_ram && m.gguf.mf.size > si.avail_ram)
+    if (m.xc) {
+        double exp = 0, kept = 0;
+        for (uint64_t i = 0; i < m.gguf.n_tensors; i++) {
+            if (gguf_is_expert(&m.gguf.tensors[i])) exp += (double)m.gguf.tensors[i].nbytes;
+            if (!gguf_on_demand(&m.gguf.tensors[i])) kept += (double)m.gguf.tensors[i].nbytes;
+        }
+        fprintf(stderr, "experts: read from the file when needed, up to %d MB of their %.2f GB in memory (the other weights in memory: %.2f GB)\n",
+                a.stream_mb, exp / 1073741824.0, kept / 1073741824.0);
+    } else if (si.avail_ram && m.gguf.mf.size > si.avail_ram) {
         fprintf(stderr, "note: the model (%.1f GB) exceeds the free RAM (%.1f GB): weights will be read from disk on demand.\n",
                 m.gguf.mf.size / 1073741824.0, si.avail_ram / 1073741824.0);
-    if (a.mlock) {
+    }
+    if (a.mlock && !m.xc) {
         int ok = lock_memory(m.gguf.mf.data, (size_t)m.gguf.mf.size);
         fprintf(stderr, "mlock: %s\n", ok ? "ok" : "failed (continuing without it)");
     }
@@ -1144,6 +1173,7 @@ static int real_main(int argc, char **argv) {
     Context *ctx = ctx_create(&m, pool, a.n_ctx, a.n_batch);
     if (!ctx) { fprintf(stderr, "error: not enough memory for the context\n"); return 1; }
     if (a.prefetch < 0) a.prefetch = m.n_expert && si.avail_ram && m.gguf.mf.size > si.avail_ram * 9 / 10;
+    if (m.xc) a.prefetch = 0;   /* it reads ahead in the file's mapping, which --stream-experts does not have */
     ctx_set_prefetch(ctx, a.prefetch);
     if (a.prefetch) fprintf(stderr, "background expert read-ahead: on\n");
     Gpu *gpu = NULL;

@@ -44,6 +44,37 @@ static char map_err[160];
 
 const char *map_file_error(void) { return map_err; }
 
+/* the sparse images (map_set_sparse): their reserved range and the file their pages come from;
+ * written only while a model loads, before other threads read them */
+#define MAX_IMAGES 32
+static struct { uint8_t *base; uint64_t size; void *file; int fd; } images[MAX_IMAGES];
+static int sparse_on;
+
+void map_set_sparse(int on) { sparse_on = on; }
+
+static int image_of(const void *addr) {
+    for (int i = 0; i < MAX_IMAGES; i++)
+        if (images[i].base && (const uint8_t *)addr >= images[i].base && (const uint8_t *)addr < images[i].base + images[i].size) return i;
+    return -1;
+}
+
+static int image_add(MappedFile *mf) {
+    for (int i = 0; i < MAX_IMAGES; i++)
+        if (!images[i].base) {
+            images[i].base = (uint8_t *)mf->data;
+            images[i].size = mf->size;
+            images[i].file = mf->h_file;
+            images[i].fd = mf->fd;
+            return 1;
+        }
+    return 0;
+}
+
+static void image_remove(const MappedFile *mf) {
+    const int i = image_of(mf->data);
+    if (i >= 0) memset(&images[i], 0, sizeof(images[i]));
+}
+
 #if defined(_WIN32)
 static int map_fail(const char *step) {
     const DWORD e = GetLastError();
@@ -121,6 +152,57 @@ static int read_whole(MappedFile *mf, HANDLE hf, uint64_t size, const wchar_t *p
     return 1;
 }
 
+#ifdef PITHOS_UWP
+PVOID WINAPI VirtualAllocFromApp(PVOID, SIZE_T, ULONG, ULONG);
+#endif
+
+static void *vm_alloc(void *addr, size_t len, DWORD type, DWORD protect) {
+#ifdef PITHOS_UWP
+    return VirtualAllocFromApp(addr, len, type, protect);   /* the same call inside an app container */
+#else
+    return VirtualAlloc(addr, len, type, protect);
+#endif
+}
+
+static int open_sparse(MappedFile *mf, HANDLE hf, uint64_t size) {
+    void *p = vm_alloc(NULL, (size_t)size, MEM_RESERVE, PAGE_NOACCESS);
+    if (!p) { map_fail("reserve"); CloseHandle(hf); return 0; }
+    mf->data = (const uint8_t *)p;
+    mf->size = size;
+    mf->h_file = hf;
+    mf->sparse = 1;
+    if (!image_add(mf)) { snprintf(map_err, sizeof(map_err), "too many sparse files"); unmap_file(mf); return 0; }
+    return 1;
+}
+
+int map_read(const void *addr, void *dst, size_t len) {
+    const int i = image_of(addr);
+    if (i < 0) return 0;
+    for (size_t at = 0; at < len;) {
+        const uint64_t off = (uint64_t)((const uint8_t *)addr - images[i].base) + at;
+        OVERLAPPED ov;
+        memset(&ov, 0, sizeof(ov));
+        ov.Offset = (DWORD)off;
+        ov.OffsetHigh = (DWORD)(off >> 32);
+        DWORD want = len - at > (64u << 20) ? (64u << 20) : (DWORD)(len - at), got = 0;
+        if (!ReadFile((HANDLE)images[i].file, (uint8_t *)dst + at, want, &got, &ov) || !got) return 0;
+        at += got;
+    }
+    return 1;
+}
+
+int map_load(const void *addr, size_t len) {
+    if (image_of(addr) < 0 || !len) return image_of(addr) >= 0;
+    const uintptr_t pg = 4096, a = (uintptr_t)addr & ~(pg - 1), e = ((uintptr_t)addr + len + pg - 1) & ~(pg - 1);
+    /* the pages it shares with its neighbours may hold their bytes already: committing them again keeps them */
+    return vm_alloc((void *)a, e - a, MEM_COMMIT, PAGE_READWRITE) && map_read(addr, (void *)addr, len);
+}
+
+void map_drop(const void *addr, size_t len) {
+    const uintptr_t pg = 4096, a = ((uintptr_t)addr + pg - 1) & ~(pg - 1), e = ((uintptr_t)addr + len) & ~(pg - 1);
+    if (image_of(addr) >= 0 && e > a) VirtualFree((void *)a, e - a, MEM_DECOMMIT);
+}
+
 int map_file(MappedFile *mf, const char *path) {
     memset(mf, 0, sizeof(*mf));
     wchar_t wpath[1024];
@@ -143,6 +225,7 @@ int map_file(MappedFile *mf, const char *path) {
     LARGE_INTEGER sz;
     if (!GetFileSizeEx(hf, &sz)) { map_fail("size"); CloseHandle(hf); return 0; }
     map_err[0] = 0;
+    if (sparse_on) return open_sparse(mf, hf, (uint64_t)sz.QuadPart);
     if (getenv("PITHOS_NO_MMAP")) return read_whole(mf, hf, (uint64_t)sz.QuadPart, wpath);
 #ifdef PITHOS_UWP
     HANDLE hm = CreateFileMappingFromApp(hf, NULL, PAGE_READONLY, 0, NULL);
@@ -169,7 +252,10 @@ int map_file(MappedFile *mf, const char *path) {
 }
 
 void unmap_file(MappedFile *mf) {
-    if (mf->data && !mf->h_map) {
+    if (mf->sparse) {
+        image_remove(mf);
+        VirtualFree((void *)mf->data, 0, MEM_RELEASE);
+    } else if (mf->data && !mf->h_map) {
         int i = 0;
         AcquireSRWLockExclusive(&copies_lock);
         while (i < 16 && !(copies[i].refs && copies[i].data == mf->data)) i++;
@@ -232,6 +318,16 @@ int map_file(MappedFile *mf, const char *path) {
     if (fd < 0) return map_fail("open");
     struct stat st;
     if (fstat(fd, &st) != 0) { map_fail("size"); close(fd); return 0; }
+    if (sparse_on) {
+        void *r = mmap(NULL, (size_t)st.st_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (r == MAP_FAILED) { map_fail("reserve"); close(fd); return 0; }
+        mf->data = (const uint8_t *)r;
+        mf->size = (uint64_t)st.st_size;
+        mf->fd = fd;
+        mf->sparse = 1;
+        if (!image_add(mf)) { snprintf(map_err, sizeof(map_err), "too many sparse files"); unmap_file(mf); return 0; }
+        return 1;
+    }
     void *p = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, fd, 0);
     if (p == MAP_FAILED) { map_fail("mmap"); close(fd); return 0; }
 #ifdef MADV_RANDOM
@@ -244,9 +340,37 @@ int map_file(MappedFile *mf, const char *path) {
 }
 
 void unmap_file(MappedFile *mf) {
+    if (mf->sparse) image_remove(mf);
     if (mf->data) munmap((void *)mf->data, (size_t)mf->size);
     if (mf->fd > 0) close(mf->fd);
     memset(mf, 0, sizeof(*mf));
+}
+
+int map_read(const void *addr, void *dst, size_t len) {
+    const int i = image_of(addr);
+    if (i < 0) return 0;
+    for (size_t at = 0; at < len;) {
+        const ssize_t got = pread(images[i].fd, (uint8_t *)dst + at, len - at,
+                                  (off_t)((const uint8_t *)addr - images[i].base + at));
+        if (got <= 0) return 0;
+        at += (size_t)got;
+    }
+    return 1;
+}
+
+int map_load(const void *addr, size_t len) {
+    if (image_of(addr) < 0 || !len) return image_of(addr) >= 0;
+    const uintptr_t pg = (uintptr_t)sysconf(_SC_PAGESIZE), a = (uintptr_t)addr & ~(pg - 1),
+                    e = ((uintptr_t)addr + len + pg - 1) & ~(pg - 1);
+    return !mprotect((void *)a, e - a, PROT_READ | PROT_WRITE) && map_read(addr, (void *)addr, len);
+}
+
+void map_drop(const void *addr, size_t len) {
+    const uintptr_t pg = (uintptr_t)sysconf(_SC_PAGESIZE), a = ((uintptr_t)addr + pg - 1) & ~(pg - 1),
+                    e = ((uintptr_t)addr + len) & ~(pg - 1);
+    if (image_of(addr) < 0 || e <= a) return;
+    madvise((void *)a, e - a, MADV_DONTNEED);
+    mprotect((void *)a, e - a, PROT_NONE);
 }
 
 void prefetch_memory(const void *addr, size_t len) {

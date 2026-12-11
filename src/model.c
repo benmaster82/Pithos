@@ -898,11 +898,20 @@ fail:
     return 0;
 }
 
+/* the routed experts in memory of a model read on demand (experts_need) */
+typedef struct XCache {
+    size_t cap, used;
+    uint32_t stamp;     /* one per group of experts asked for together */
+    uint32_t *last;     /* [layer][expert]: the stamp that last used it, 0 = not in memory */
+} XCache;
+
 void model_free(Model *m) {
     for (int i = 0; i < m->n_owned; i++) free(m->owned[i]);
     free(m->owned);
     free(m->ik_loop);
     free(m->layers);
+    if (m->xc) free(m->xc->last);
+    free(m->xc);
     gguf_close(&m->gguf);
     memset(m, 0, sizeof(*m));
 }
@@ -1248,6 +1257,7 @@ int ctx_pos(const Context *c) { return c->pos; }
 int ctx_lost(const Context *c) { return c->n_lost; }
 int ctx_n_ctx(const Context *c) { return c->n_ctx; }
 void ctx_set_prefetch(Context *c, int on) {
+    on = on && !c->m->xc;   /* experts read on demand are not in the file's mapping */
     if (on && !c->pfq) c->pfq = prefetcher_create();
     if (!on && c->pfq) { prefetcher_destroy(c->pfq); c->pfq = NULL; }
     c->pred_layer = -1;
@@ -2021,6 +2031,72 @@ static void prefetch_expert(Context *c, const Layer *L, int e) {
     prefetcher_push(c->pfq, L->down_exps.data + (size_t)e * L->down_exps.expert_stride, L->down_exps.expert_stride);
 }
 
+/* ------------------------------------------------------------------ experts read on demand */
+
+/* the bytes of one expert (its slices of the gate, up and down tensors) */
+static size_t expert_bytes(const Layer *L) {
+    return L->gate_exps.expert_stride + (L->up_exps.data ? L->up_exps.expert_stride : 0) + L->down_exps.expert_stride;
+}
+
+static int expert_io(const Layer *L, int e, int load) {
+    const Mat *ws[3] = { &L->gate_exps, &L->up_exps, &L->down_exps };
+    for (int k = 0; k < 3; k++) {
+        if (!ws[k]->data) continue;   /* Inkling: gate and up in one tensor */
+        const uint8_t *p = ws[k]->data + (size_t)e * ws[k]->expert_stride;
+        if (!load) map_drop(p, ws[k]->expert_stride);
+        else if (!map_load(p, ws[k]->expert_stride)) return 0;
+    }
+    return 1;
+}
+
+int model_stream_experts(Model *m, size_t cap_bytes) {
+    if (!m->gguf.mf.sparse || !m->n_expert) return 0;
+    XCache *x = (XCache *)calloc(1, sizeof(XCache));
+    x->last = (uint32_t *)calloc((size_t)m->n_layer * m->n_expert, sizeof(uint32_t));
+    x->cap = cap_bytes;
+    m->xc = x;
+    return 1;
+}
+
+/* the n experts es of layer l in memory, read from the file if they are not: those in memory
+ * first count as used, so that reading the others does not push them out */
+static void experts_need(Context *c, int l, const int *es, int n) {
+    const Model *m = c->m;
+    XCache *x = m->xc;
+    const Layer *L = &m->layers[l];
+    const int E = m->n_expert, NL = m->n_layer;
+    const size_t sz = expert_bytes(L);
+    if (!++x->stamp) x->stamp = 1;
+    int miss[MAX_EXPERT], nm = 0;
+    for (int i = 0; i < n; i++) {
+        uint32_t *u = &x->last[(size_t)l * E + es[i]];
+        if (*u) { *u = x->stamp; c->stats.xc_hits++; }
+        else miss[nm++] = es[i];
+    }
+    if (!nm) return;
+    const double t0 = time_sec();
+    for (int i = 0; i < nm; i++) {
+        while (x->used + sz > x->cap) {   /* the least recently used one out (not one of this group) */
+            int v = -1;
+            for (int j = 0; j < NL * E; j++)
+                if (x->last[j] && x->last[j] != x->stamp && (v < 0 || x->last[j] - x->stamp < x->last[v] - x->stamp)) v = j;
+            if (v < 0) break;
+            expert_io(&m->layers[v / E], v % E, 0);
+            x->used -= expert_bytes(&m->layers[v / E]);
+            x->last[v] = 0;
+        }
+        if (!expert_io(L, miss[i], 1)) {
+            fprintf(stderr, "error: cannot read expert %d of layer %d from the model file (was its drive removed?)\n", miss[i], l);
+            exit(1);
+        }
+        x->last[(size_t)l * E + miss[i]] = x->stamp;
+        x->used += sz;
+        c->stats.xc_misses++;
+        c->stats.xc_bytes += (double)sz;
+    }
+    c->stats.t_xc_read += time_sec() - t0;
+}
+
 /* Decode-time speculation: the residual stream changes slowly between layers, so the next
  * MoE layer's router applied to the current state predicts most of its experts. The predicted
  * experts are read ahead by the background thread while this layer computes. */
@@ -2135,6 +2211,12 @@ static void moe_ffn(Context *c, const Layer *L, int layer, int n) {
         if (!c->on_gpu[i]) cnt[c->sel[i]]++;
     off[0] = 0;
     for (int e = 0; e < E; e++) off[e + 1] = off[e] + cnt[e];
+    if (m->xc) {   /* the experts the CPU computes, read from the file if they are not in memory */
+        int es[MAX_EXPERT], ne = 0;
+        for (int e = 0; e < E; e++)
+            if (cnt[e]) es[ne++] = e;
+        experts_need(c, layer, es, ne);
+    }
 
     if (c->pfq && n == 1) {
         /* score the prediction made one layer earlier, then predict the next layer */
@@ -2534,6 +2616,12 @@ static void forward_token_gpu(Context *c, int token, float *all_logits) {
                 }
             predict_next_experts(c, l);
         }
+        if (m->xc) {
+            int es[8], ne = 0;
+            for (int k = 0; k < K; k++)
+                if (slot[k] < 0) es[ne++] = sel[k];
+            experts_need(c, l, es, ne);
+        }
         const int any = cpu_experts_one(c, L, sel, slot, w, c->out);
         gpu_dense_moe_finish(g, l, any ? c->out : NULL);
     }
@@ -2804,6 +2892,12 @@ static void ik_moe(Context *c, const Layer *L, int ip, int n) {
     c->stats.gpu_experts += (uint64_t)ng;
     off[0] = 0;
     for (int e = 0; e < E; e++) off[e + 1] = off[e] + cnt[e];
+    if (m->xc) {
+        int es[MAX_EXPERT], ne = 0;
+        for (int e = 0; e < E; e++)
+            if (cnt[e]) es[ne++] = e;
+        experts_need(c, ip, es, ne);
+    }
     memcpy(fill, off, sizeof(int) * E);
     /* assignments grouped by expert: their token (a_tok), their expert (a_slot) */
     quantize_rows(c, c->h, n, D, c->hq);
@@ -3124,8 +3218,18 @@ static void ple_gather(Context *c, int n) {
         for (int s = np - 1; s > 0; s--) pt[s] = pt[s - 1];
         pt[0] = (float)id + 1.f;
         c->pe_ids[t] = id;
-        for (int h = 0; h < nh; h++)
-            dequant_row(m->ple_table.type, m->ple_table.data + (size_t)rows[h] * m->ple_table.row_bytes, c->pe + (size_t)t * E + h * pd, pd);
+        for (int h = 0; h < nh; h++) {
+            const uint8_t *row = m->ple_table.data + (size_t)rows[h] * m->ple_table.row_bytes;
+            uint8_t raw[1024];   /* read on demand (--stream-experts): the row from the file */
+            if (m->xc && m->ple_table.row_bytes <= sizeof(raw)) {
+                if (!map_read(row, raw, m->ple_table.row_bytes)) {
+                    fprintf(stderr, "error: cannot read the n-gram table from the model file (was its drive removed?)\n");
+                    exit(1);
+                }
+                row = raw;
+            }
+            dequant_row(m->ple_table.type, row, c->pe + (size_t)t * E + h * pd, pd);
+        }
     }
 }
 

@@ -2257,6 +2257,11 @@ static void log_request(const char *what, Gen *g) {
     fprintf(stderr, "[%s] %s | prompt %d tok (%d cached, %d processed, %.1f tok/s) | answer %d tok, %.2f tok/s | %s\n",
             g->c->peer, what, g->n_prompt, g->n_reused, pn, pn / (g->t_prompt > 0 ? g->t_prompt : 1e-9), g->n_gen,
             g->n_gen / (g->t_gen > 0 ? g->t_gen : 1e-9), g->finish == FIN_ABORT ? "aborted" : finish_name(g->finish));
+    const Stats *st = ctx_stats(S.ctx);
+    if (S.m->xc && st->xc_hits + st->xc_misses)   /* --stream-experts, since the start */
+        fprintf(stderr, "    experts: %.1f%% already in memory | %.0f MB read from the file in %.1f s = %.0f MB/s\n",
+                100.0 * st->xc_hits / (st->xc_hits + st->xc_misses), st->xc_bytes / 1048576.0, st->t_xc_read,
+                st->xc_bytes / 1048576.0 / (st->t_xc_read > 0 ? st->t_xc_read : 1e-9));
 }
 
 static void begin_gen(Gen *g, Conn *c, int chat) {

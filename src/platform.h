@@ -44,9 +44,21 @@ typedef struct {
     uint64_t size;
     void *h_file, *h_map;   /* Windows handles */
     int fd;                 /* POSIX */
+    int sparse;             /* a sparse image: see map_set_sparse */
 } MappedFile;
 
 int  map_file(MappedFile *mf, const char *path);
+/* While on, map_file makes sparse images: the file's whole address range is reserved, but
+ * memory backs only the ranges read with map_load, and map_drop gives them back. A model larger
+ * than the memory (the Xbox in Game mode has no paging) keeps its fixed weights resident and
+ * reads its experts on demand. */
+void map_set_sparse(int on);
+/* read [addr, addr+len) of a sparse image from its file (1 = done) */
+int  map_load(const void *addr, size_t len);
+/* the memory of the pages wholly inside [addr, addr+len) of a sparse image goes back to the system */
+void map_drop(const void *addr, size_t len);
+/* copy [addr, addr+len) of a sparse image from its file into dst, leaving the image as it is (1 = done) */
+int  map_read(const void *addr, void *dst, size_t len);
 /* Why the last map_file failed: the step and the system's error (e.g. "CreateFile2: Windows error 32,
  * the file is in use by another process"). */
 const char *map_file_error(void);
