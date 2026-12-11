@@ -173,6 +173,9 @@ void     ctx_set_gpu(Context *c, struct Gpu *g);
 struct Dx;
 /* info: whether single tokens run entirely on the GPU (returns 1), or why not */
 int      ctx_set_dx(Context *c, struct Dx *d, char *info, int infolen);
+/* with --stream-experts: the weights the Direct3D 12 GPU holds leave the memory (read back if the
+ * CPU needs them after all), room for more experts; returns their bytes */
+size_t   ctx_drop_gpu_copies(Context *c);
 struct Vulkan;
 /* matmuls on the Vulkan GPU; info: whether single tokens run entirely there (returns 1), or why not */
 int      ctx_set_vk(Context *c, struct Vulkan *v, char *info, int infolen);

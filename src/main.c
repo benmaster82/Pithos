@@ -358,6 +358,11 @@ static Dx *start_dx(const Model *m, Context *ctx, int device, char *info, int le
         char more[512] = "";
         const int whole = ctx_set_dx(ctx, d, more, sizeof(more));
         add_role(info, len, whole, more);
+        const size_t freed = ctx_drop_gpu_copies(ctx);
+        if (freed) {
+            const size_t n = strlen(info);
+            snprintf(info + n, (size_t)len - n, "\n%.0f MB of them freed from the memory (--stream-experts)", freed / 1048576.0);
+        }
     }
     return d;
 }

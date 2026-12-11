@@ -903,6 +903,9 @@ typedef struct XCache {
     size_t cap, used;
     uint32_t stamp;     /* one per group of experts asked for together */
     uint32_t *last;     /* [layer][expert]: the stamp that last used it, 0 = not in memory */
+    const uint8_t *gone[512];   /* fixed weights left to the GPU's copy (ctx_drop_gpu_copies) */
+    size_t gone_n[512];
+    int n_gone;
 } XCache;
 
 void model_free(Model *m) {
@@ -1525,9 +1528,56 @@ static void cpu_run(Context *c) {
     pool_run(c->pool, mm_task, c, nt);
 }
 
+/* Weights the Direct3D 12 GPU holds leave the memory of a model read on demand (--stream-experts),
+ * for more experts there; returns their bytes. */
+static size_t drop_gpu_copy(Context *c, const Mat *w) {
+    const Model *m = c->m;
+    XCache *x = m->xc;
+    const size_t n = (size_t)w->row_bytes * w->rows;
+    const uint8_t *e0 = m->embed.data, *e1 = e0 + (size_t)m->embed.row_bytes * m->embed.rows;
+    if (!w->data || !dx_has(c->dx, w->data) || x->n_gone == 512) return 0;
+    if (w->data < e1 && w->data + n > e0) return 0;   /* the CPU reads the embeddings (a tied output) */
+    map_drop(w->data, n);
+    x->gone[x->n_gone] = w->data;
+    x->gone_n[x->n_gone++] = n;
+    return n;
+}
+
+size_t ctx_drop_gpu_copies(Context *c) {
+    const Model *m = c->m;
+    if (!m->xc || !c->dx) return 0;
+    size_t total = drop_gpu_copy(c, &m->output);
+    for (int l = 0; l < m->n_layer; l++) {   /* the matrices dx_create uploads */
+        const Layer *L = &m->layers[l];
+        const Mat *ws[] = { &L->in_proj, &L->out_proj, &L->wq, &L->wk, &L->wv, &L->wo, &L->attn_gate,
+                            &L->w_gate, &L->w_up, &L->w_down };
+        for (size_t i = 0; i < sizeof(ws) / sizeof(ws[0]); i++) total += drop_gpu_copy(c, ws[i]);
+    }
+    return total;
+}
+
+/* a batch the CPU computes after all (the GPU refused it, or was lost): its weights back from the file */
+static void weights_back(Context *c) {
+    XCache *x = c->m->xc;
+    for (int ji = 0; ji < c->njobs && x->n_gone; ji++)
+        for (int i = 0; i < x->n_gone; i++) {
+            if (c->jobs[ji].w < x->gone[i] || c->jobs[ji].w >= x->gone[i] + x->gone_n[i]) continue;
+            if (!map_load(x->gone[i], x->gone_n[i])) {
+                fprintf(stderr, "error: cannot read weights back from the model file (was its drive removed?)\n");
+                exit(1);
+            }
+            x->gone[i] = x->gone[--x->n_gone];
+            x->gone_n[i] = x->gone_n[x->n_gone];
+            break;
+        }
+}
+
 static void job_run(Context *c, int cat) {
     double t0 = time_sec();
-    if (!dx_run(c) && !vk_run(c) && !cl_run(c)) cpu_run(c);
+    if (!dx_run(c) && !vk_run(c) && !cl_run(c)) {
+        if (c->m->xc && c->m->xc->n_gone) weights_back(c);
+        cpu_run(c);
+    }
     const double dt = time_sec() - t0;
     c->stats.t_matmul += dt;
     c->stats.t_cat[cat] += dt;
