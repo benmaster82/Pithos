@@ -2,6 +2,7 @@
 
     python xbox/deploy.py --xbox CONSOLE-IP install           # Pithos.appx + VCLibs dependency
     python xbox/deploy.py --xbox CONSOLE-IP use MODEL.gguf    # switch model: see below
+    python xbox/deploy.py --xbox CONSOLE-IP use-drive E:\\models\\MODEL.gguf   # a model on the console's USB drive
     python xbox/deploy.py --xbox CONSOLE-IP upload MODEL.gguf # into the app's LocalState
     python xbox/deploy.py --xbox CONSOLE-IP launch
     python xbox/deploy.py --xbox CONSOLE-IP log               # LocalState\\pithos.log
@@ -25,6 +26,12 @@ build-xbox\\conversations, and come back when that model is chosen again (--drop
 them instead). The recommended pithos.args caps them at --cache-mb 256 on the console.
 --dry-run only prints the steps, --keep-args leaves pithos.args and pithos.env alone, --args "..."
 chooses pithos.args, --no-launch does not start the app.
+
+"use-drive" picks a model on a USB drive plugged into the console (NTFS, set up for media, on a
+rear port: a front port can run an SSD at USB 2 speed). Nothing is uploaded or deleted: it writes
+pithos.args with -m PATH (--speech: the speech settings too, for LFM3-Audio, whose projector must
+be next to it) and restarts the app. The model in LocalState stays: the app uses it when the
+drive is missing, and "use" goes back to it. The model's conversations are kept in LocalState.
 
 The portal uses a self-signed certificate, so TLS verification is off. --user/--password are
 only needed when Device Portal authentication is enabled in Dev Home.
@@ -364,6 +371,36 @@ def cmd_use(px, a):
     print("Game mode (Dev Home > Pithos.X Server > View details > App type: Game) is needed for --gpu d3d12.")
 
 
+def cmd_use_drive(px, a):
+    path = a.path.strip('"')
+    if not path.lower().endswith(".gguf") or ":" not in path: sys.exit(f"{path}: give the model's full path on the console, e.g. E:\\models\\MODEL.gguf")
+    args = (a.args or (ARGS_SPEECH if a.speech else ARGS_TEXT)) + f' -m "{path}"'
+    p = need_package(px)
+    env = None
+    if a.speech:
+        keep = [l for l in get_text(px, p, "pithos.env").splitlines() if l.strip() and l.split("=", 1)[0].strip() not in ENV_SPEECH]
+        env = "\n".join(keep + [f"{k}={v}" for k, v in ENV_SPEECH.items()]) + "\n"
+    elif "audio" in os.path.basename(path).lower():
+        print("(a speech model: --speech also writes the speech settings)")
+    print(f"model on the console's drive: {path} (models in LocalState are kept: the app uses them if the drive is missing)")
+    print(f"  pithos.args: {args}")
+    if a.dry_run:
+        print("dry run: nothing changed")
+        return
+    try:
+        cmd_stop(px, a)
+    except urllib.error.HTTPError:
+        print("(the app was not running)")
+    put_text(px, p, "pithos.args", args + "\n")
+    if env: put_text(px, p, "pithos.env", env)
+    print("wrote pithos.args" + (" and pithos.env" if env else ""))
+    if not a.no_launch:
+        try:
+            cmd_launch(px, a)
+        except urllib.error.HTTPError as e:
+            print(f"could not start the app ({e.code}): start it from Dev Home (a user must be signed in)")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--xbox", required=True, help="console address (Device Portal)")
@@ -379,6 +416,12 @@ def main():
     m.add_argument("--no-launch", action="store_true", help="do not start the app afterwards")
     m.add_argument("--drop-cache", action="store_true", help="delete other models' saved conversations instead of saving them on the PC")
     m.add_argument("--dry-run", action="store_true", help="print the steps without changing anything")
+    d = sub.add_parser("use-drive", help="switch the console to a model on its USB drive")
+    d.add_argument("path", help=r"the model's path on the console, e.g. E:\models\MODEL.gguf")
+    d.add_argument("--speech", action="store_true", help="a speech model (LFM3-Audio): speech settings in pithos.args and pithos.env")
+    d.add_argument("--args", help="pithos.args options before -m (default: as for use)")
+    d.add_argument("--no-launch", action="store_true", help="do not start the app afterwards")
+    d.add_argument("--dry-run", action="store_true", help="print the steps without changing anything")
     u = sub.add_parser("upload"); u.add_argument("file")
     sub.add_parser("files")
     l = sub.add_parser("log"); l.add_argument("name", nargs="?", default="pithos.log")
@@ -389,7 +432,7 @@ def main():
     sub.add_parser("stop")
     a = ap.parse_args()
     px = Portal(a.xbox, a.port, a.user, a.password)
-    {"install": cmd_install, "use": cmd_use, "upload": cmd_upload, "files": cmd_files, "log": cmd_log, "get": cmd_get,
+    {"install": cmd_install, "use": cmd_use, "use-drive": cmd_use_drive, "upload": cmd_upload, "files": cmd_files, "log": cmd_log, "get": cmd_get,
      "touch": cmd_touch, "rm": cmd_rm, "launch": cmd_launch, "stop": cmd_stop}[a.cmd](px, a)
 
 

@@ -12,6 +12,12 @@
 #define _WIN32_WINNT 0x0602
 #endif
 #include <windows.h>
+#ifdef PITHOS_UWP
+/* fileapifromapp.h: the variants that also reach the drives a capability opens to the app
+ * (removableStorage: a USB drive), not only its own folders */
+HANDLE WINAPI CreateFile2FromAppW(LPCWSTR, DWORD, DWORD, DWORD, LPCREATEFILE2_EXTENDED_PARAMETERS);
+HANDLE WINAPI FindFirstFileExFromAppW(LPCWSTR, FINDEX_INFO_LEVELS, LPVOID, FINDEX_SEARCH_OPS, LPVOID, DWORD);
+#endif
 #else
 #include <errno.h>
 #include <fcntl.h>
@@ -121,13 +127,14 @@ int map_file(MappedFile *mf, const char *path) {
     if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, 1024)) return map_fail("path");
     if (copy_find(mf, wpath)) return 1;
 #ifdef PITHOS_UWP
-    /* app container (Xbox): only the *FromApp / CreateFile2 variants exist */
+    /* app container (Xbox): only the *FromApp / CreateFile2 variants exist; FromApp also opens
+     * a model on a USB drive, where CreateFile2 is denied */
     CREATEFILE2_EXTENDED_PARAMETERS ep;
     memset(&ep, 0, sizeof(ep));
     ep.dwSize = sizeof(ep);
     ep.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
     ep.dwFileFlags = FILE_FLAG_RANDOM_ACCESS;
-    HANDLE hf = CreateFile2(wpath, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, &ep);
+    HANDLE hf = CreateFile2FromAppW(wpath, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, &ep);
 #else
     HANDLE hf = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
                             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, NULL);
@@ -1010,6 +1017,14 @@ int thread_spawn(void (*fn)(void *), void *arg) {
 static int utf8_to_wide(const char *s, wchar_t *w, int cap) {
     return MultiByteToWideChar(CP_UTF8, 0, s, -1, w, cap) > 0;
 }
+
+static HANDLE find_first(const wchar_t *pattern, WIN32_FIND_DATAW *fd) {
+#ifdef PITHOS_UWP
+    return FindFirstFileExFromAppW(pattern, FindExInfoBasic, fd, FindExSearchNameMatch, NULL, 0);
+#else
+    return FindFirstFileW(pattern, fd);
+#endif
+}
 #else
 #include <dirent.h>
 #include <errno.h>
@@ -1061,7 +1076,7 @@ int dir_list(const char *dir, void (*cb)(const char *name, void *u), void *u) {
     snprintf(pat, sizeof(pat), "%s/*", dir);
     if (!utf8_to_wide(pat, wp, 1100)) return 0;
     WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW(wp, &fd);
+    HANDLE h = find_first(wp, &fd);
     if (h == INVALID_HANDLE_VALUE) return 0;
     do {
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
@@ -1101,7 +1116,7 @@ int dir_entries(const char *dir, void (*cb)(const char *name, int is_dir, uint64
     snprintf(pat, sizeof(pat), "%s/*", dir);
     if (!utf8_to_wide(pat, wp, 1100)) return 0;
     WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW(wp, &fd);
+    HANDLE h = find_first(wp, &fd);
     if (h == INVALID_HANDLE_VALUE) return 0;
     do {
         if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;

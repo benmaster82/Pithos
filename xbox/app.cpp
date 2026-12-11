@@ -10,6 +10,7 @@
 // With a model that hears (LFM3-Audio), holding RT records the headset on the controller
 // (voice.cpp) and the transcription (server_local_transcribe) is sent as the next message.
 #include <windows.h>
+#include <fileapifromapp.h>
 #include <io.h>
 #include <share.h>
 #include <stdio.h>
@@ -153,7 +154,7 @@ static std::wstring wide(const std::string &s) {
 // First *.gguf in dir that is not a projector (mmproj-*), and its size, or an empty string.
 static std::wstring find_model(const std::wstring &dir, unsigned long long *size) {
     WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileExW((dir + L"\\*.gguf").c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);
+    HANDLE h = FindFirstFileExFromAppW((dir + L"\\*.gguf").c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);
     if (h == INVALID_HANDLE_VALUE) return L"";
     std::wstring found;
     do {
@@ -167,14 +168,36 @@ static std::wstring find_model(const std::wstring &dir, unsigned long long *size
     return found;
 }
 
-// Whether the file opens the way the engine maps it (read, shared for reading only); else the error.
-static bool can_read(const std::wstring &path, DWORD *err) {
+// Whether the file opens the way the engine maps it (read, shared for reading only, FromApp so
+// that a USB drive works too); else the error. size: the file's size, when it opens.
+static bool can_read(const std::wstring &path, DWORD *err, unsigned long long *size = nullptr) {
     CREATEFILE2_EXTENDED_PARAMETERS p = { sizeof(p) };
     p.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
-    HANDLE h = CreateFile2(path.c_str(), GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, &p);
+    HANDLE h = CreateFile2FromAppW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, &p);
     if (h == INVALID_HANDLE_VALUE) { *err = GetLastError(); return false; }
+    LARGE_INTEGER sz = {};
+    GetFileSizeEx(h, &sz);
+    if (size) *size = (unsigned long long)sz.QuadPart;
     CloseHandle(h);
     return true;
+}
+
+// The words of pithos.args, split at spaces and line ends; "double quotes" keep a path with spaces.
+static std::vector<std::string> split_args(const std::string &s) {
+    std::vector<std::string> out;
+    for (size_t p = 0; (p = s.find_first_not_of(" \t\r\n", p)) != std::string::npos;) {
+        size_t e;
+        if (s[p] == '"') {
+            e = s.find('"', p + 1);
+            out.push_back(s.substr(p + 1, e == std::string::npos ? e : e - p - 1));
+            p = e == std::string::npos ? e : e + 1;
+        } else {
+            e = s.find_first_of(" \t\r\n", p);
+            out.push_back(s.substr(p, e == std::string::npos ? e : e - p));
+            p = e;
+        }
+    }
+    return out;
 }
 
 static std::string read_tail(const std::wstring &path, size_t max);
@@ -205,12 +228,37 @@ static void server_thread(std::wstring local) {
     if (GetFileAttributesW((local + L"\\mic-probe").c_str()) != INVALID_FILE_ATTRIBUTES) mic_probe(local);
     if (GetFileAttributesW((local + L"\\disk-probe").c_str()) != INVALID_FILE_ATTRIBUTES) disk_probe(local);
 
-    // wait for the model: it can be uploaded while the app is running, so it is only used
-    // once its size stops changing between two checks and it can be opened for reading (the
-    // Device Portal gives the file its final size before it has written it, and keeps it open)
+    // LocalState\pithos.args: more options (for example "-t 6 --gpu d3d12"), separated by spaces or
+    // lines; they come after the defaults, so they also override them. "-m PATH" there picks a
+    // model outside LocalState, on a USB drive (for example -m E:\models\MODEL.gguf)
+    std::vector<std::string> extra = split_args(read_tail(local + L"\\pithos.args", 4096)), more;
+    std::wstring chosen;
+    bool cache_dir = false;
+    for (size_t i = 0; i < extra.size(); i++) {
+        if ((extra[i] == "-m" || extra[i] == "--model") && i + 1 < extra.size()) chosen = wide(extra[++i]);
+        else more.push_back(extra[i]);
+        cache_dir = cache_dir || extra[i] == "--cache-dir";
+    }
+
     std::wstring model;
     unsigned long long size = 0, last = ~0ull;
-    for (int i = 0, busy = 0;; i++) {
+    // the drive may still be mounting after a restart: up to 30 s, then the model in LocalState
+    for (int i = 0; !chosen.empty(); i++) {
+        DWORD e = 0;
+        if (can_read(chosen, &e, &size)) { model = chosen; break; }
+        if (i == 0) fprintf(stderr, "pithos: waiting for %s from pithos.args (Windows error %lu)\n", utf8(chosen).c_str(), e);
+        if (i == 6) {
+            fprintf(stderr, "pithos: %s cannot be opened (Windows error %lu): using the model in LocalState\n", utf8(chosen).c_str(), e);
+            break;
+        }
+        Sleep(5000);
+    }
+    // else wait for the model in LocalState: it can be uploaded while the app is running, so it
+    // is only used once its size stops changing between two checks and it can be opened for
+    // reading (the Device Portal gives the file its final size before it has written it, and
+    // keeps it open)
+    const bool external = !model.empty();
+    for (int i = 0, busy = 0; !external; i++) {
         model = find_model(local, &size);
         if (model.empty()) model = find_model(local + L"\\models", &size);
         if (!model.empty() && size == last) {
@@ -250,20 +298,17 @@ static void server_thread(std::wstring local) {
     // CPU by default: the GPU (Direct3D 12) needs the app type Game, and is asked for in pithos.args
     std::vector<std::string> args = { "pithos", "--server", "--host", "0.0.0.0", "--port", "8080",
                                       "--gpu", "off", "-m", utf8(model) };
-    // LocalState\pithos.args: more options (for example "-t 6 --gpu d3d12"), separated by spaces or
-    // lines; they come after the defaults, so they also override them
-    size_t defaults = args.size();
-    std::string extra = read_tail(local + L"\\pithos.args", 4096);
-    for (size_t p = 0; (p = extra.find_first_not_of(" \t\r\n", p)) != std::string::npos;) {
-        size_t e = extra.find_first_of(" \t\r\n", p);
-        args.push_back(extra.substr(p, e == std::string::npos ? e : e - p));
-        p = e;
+    // the conversations of a model on a drive are kept in LocalState, as an uploaded model's
+    if (external && !cache_dir) {
+        args.push_back("--cache-dir");
+        args.push_back(utf8(local + L"\\" + g_model + L".pithos-cache"));
     }
     if (!extra.empty()) {
         fprintf(stderr, "pithos: options from pithos.args:");
-        for (size_t i = defaults; i < args.size(); i++) fprintf(stderr, " %s", args[i].c_str());
+        for (auto &s : extra) fprintf(stderr, " %s", s.c_str());
         fprintf(stderr, "\n");
     }
+    args.insert(args.end(), more.begin(), more.end());
     std::vector<char *> argv;
     for (auto &a : args) argv.push_back(&a[0]);
     argv.push_back(nullptr);
