@@ -202,7 +202,9 @@ page to try it in the browser.
   `deploy.py use-drive`); `--stream-experts MB`, the routed experts read from the file when needed;
   on Direct3D 12 the most used experts in GPU memory, and the whole forward pass of the LFM2.5 models
   with experts on the GPU, the CPU choosing the experts. LFM2.5-8B on the Xbox One S in Game mode:
-  10–11.5 tok/s, 9.3–9.8 at 4,500–5,000 tokens of context, fresh prompts at 29–40 tok/s.
+  10–11.5 tok/s, 9.3–9.8 at 4,500–5,000 tokens of context, fresh prompts at 29–40 tok/s. Xbox
+  package 0.9.3.22: on the server, reasoning off gives the LFM2.5 models 128 tokens of reasoning
+  (with none, LFM2.5-8B answered "Hi" with replies to questions nobody asked).
 - v0.9.4.1: Qwen4 files whose routed experts mix types (UD-Q4_K_M: IQ4_XS, Q5_K) no longer
   crash on Vulkan: those types go up to the VRAM expert cache as Q8_0, or stay on the CPU.
 - v0.9.4: opencode. A ready-made configuration (`opencode/`) with short instructions and four tools

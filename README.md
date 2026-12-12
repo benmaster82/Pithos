@@ -826,7 +826,7 @@ controller, and the answer is shown and read aloud, all on the console
 ([Voice and Talk mode](#voice-and-talk-mode)).
 
 **Without building it**: the ready-made, signed package
-[Pithos.X Server 0.9.3.21](https://github.com/benmaster82/Pithos/releases/tag/xbox-0.9.3.21) installs from a
+[Pithos.X Server 0.9.3.22](https://github.com/benmaster82/Pithos/releases/tag/xbox-0.9.3.22) installs from a
 browser, with no tools on the PC ([The ready-made package](#the-ready-made-package)).
 
 The TV shows the state, a chat with the model, the addresses to connect to and the server log
@@ -865,7 +865,7 @@ the log). Since the GPU keeps its own copy of the weights, models up to about 2 
 Game mode.
 
 ### The ready-made package
-[Pithos.X Server 0.9.3.21](https://github.com/benmaster82/Pithos/releases/tag/xbox-0.9.3.21) is a signed package
+[Pithos.X Server 0.9.3.22](https://github.com/benmaster82/Pithos/releases/tag/xbox-0.9.3.22) is a signed package
 with Microsoft's C++ runtime, the recommended options (for a model in the app's storage and for one
 on a USB drive), three diagnostics and a step-by-step guide (`INSTALL.md`). Everything is done from a
 browser on a PC on the same network, through the console's Device Portal:
@@ -1165,7 +1165,9 @@ runs at about half that speed.
   halves it.
 - **Batch**: `-b 256` gains only ~4% on long prompts over the default 64.
 - **Reasoning**: Pandora and the API choose the level per request; the TV chat has its own
-  *Reasoning* button (off, low, medium, high), remembered by the app.
+  *Reasoning* button (off, low, medium, high), remembered by the app. With the LFM2.5 models, *off*
+  still lets the model reason briefly (up to 128 tokens, a few seconds): with no reasoning at all,
+  LFM2.5-8B answered a plain "Hi" with replies to questions nobody asked about half of the time.
 - **Access**: the server listens on the whole local network without a key. Add `--api-key KEY`
   to require one on `/v1`.
 - **Prompt reuse** works as on the PC: conversations are saved in `LocalState` and continue after
@@ -1531,7 +1533,7 @@ checkpoint and only processes the rest:
 | `-t N` | threads (default: physical cores) |
 | `-b N` | prompt-processing batch (default 64; 256 when OpenCL alone takes the prompt on a dedicated GPU) |
 | `--temp --top-k --top-p --min-p --repeat-penalty --seed` | sampling (defaults from the model card: 0.1 / 50 / 1.05) |
-| `--reasoning R` | reasoning level: `high` (default), `medium`, `low`, `off`, or a budget in tokens |
+| `--reasoning R` | reasoning level: `high` (default), `medium`, `low`, `off`, or a budget in tokens (on the server, `off` with the LFM2.5 models: up to 128 tokens) |
 | `--hide-think` | do not print the reasoning (`<think>…</think>`) |
 | `--keep-think` | keep the reasoning of past turns in the context |
 | `--gpu B` | the GPU backend: `auto` (default), `off`, `vulkan`, `d3d12`, `opencl`, `opencl+vulkan`, `opencl+d3d12` ([Choosing the GPU](#choosing-the-gpu)) |
