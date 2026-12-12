@@ -76,8 +76,15 @@ generation uses about 30 of them.
 - [ ] **Logits of every token on the GPU**, so that `--ppl` and `ctx_forward_all` use the fast path too.
 - [ ] **`--gpu auto` on more GPUs**: it picks Vulkan for dense models on discrete NVIDIA GPUs only
   (done, see below). AMD (Vulkan or Direct3D 12) once measured; Direct3D 12 where Vulkan is missing.
-- [ ] **Experts on Direct3D 12**: the backend handles models without experts only. The 24B model
-  does not fit in the Xbox's 5 GB, but it matters for PCs.
+- [x] **Experts on Direct3D 12**: done for the LFM2.5 models with experts, with `--stream-experts`
+  (see Done). LFM2.5-8B runs on the Xbox One S from a USB SSD.
+- [ ] **CPU and GPU at the same time on a MoE layer**: today the GPU waits while the CPU computes
+  the experts that are in RAM rather than in GPU memory (about 100 of the 8B's 704 on the One S). Send the
+  GPU's experts first, compute the CPU's meanwhile, add them at the end.
+- [ ] **The 24B model and Qwen4 from a drive**: the 24B's experts take three times the 8B's space,
+  so far fewer fit in memory; Qwen4 has another architecture, not wired to Direct3D 12. Measure
+  whether either is usable on the console.
+- [ ] **A model on a drive on the Xbox Series S**: tried on the One S only.
 - [ ] **Xbox app type**: every reinstall resets the app to "App", and the user must set "Game"
   again in Dev Home before Direct3D 12 is available. Look for a way to declare it in the package.
 - [ ] **Microphone found only at start**: the app looks for the headset once, when it starts. If
@@ -190,6 +197,12 @@ page to try it in the browser.
   tool, which one, which language or topic, is the draft answer safe to send.
 
 ## Done
+- Branch `xbox-disk-probe`: models on a USB drive plugged into the Xbox (`-m` in `pithos.args`,
+  found in the `models` folder of any drive, the uploaded model used when the drive is missing;
+  `deploy.py use-drive`); `--stream-experts MB`, the routed experts read from the file when needed;
+  on Direct3D 12 the most used experts in GPU memory, and the whole forward pass of the LFM2.5 models
+  with experts on the GPU, the CPU choosing the experts. LFM2.5-8B on the Xbox One S in Game mode:
+  10–11.5 tok/s, 9.3–9.8 at 4,500–5,000 tokens of context, fresh prompts at 29–40 tok/s.
 - v0.9.4.1: Qwen4 files whose routed experts mix types (UD-Q4_K_M: IQ4_XS, Q5_K) no longer
   crash on Vulkan: those types go up to the VRAM expert cache as Q8_0, or stay on the CPU.
 - v0.9.4: opencode. A ready-made configuration (`opencode/`) with short instructions and four tools

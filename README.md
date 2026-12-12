@@ -65,14 +65,18 @@ model). **Pandora** is the agent in the web interface.
   computed on the CPU in parallel. On dedicated GPUs the prompt runs there too (LFM2.5-8B: almost 4×
   the CPU alone).
 - Optional Direct3D 12 GPU acceleration (`--gpu d3d12`, Windows and Xbox): for dense models such as
-  LFM3, the whole forward pass, prompt included, runs on the GPU.
+  LFM3, the whole forward pass, prompt included, runs on the GPU; for the LFM2.5 models with experts,
+  everything but the choice of the experts, and the experts the GPU holds.
+- Models larger than the memory (`--stream-experts MB`): the routed experts stay in the file and are
+  read when a token needs them, keeping the most used ones in memory (and in GPU memory with
+  Direct3D 12).
 - Optional Vulkan GPU acceleration (`--gpu vulkan`, Windows and Linux; experimental): the same kernels
   and the same whole forward pass as Direct3D 12, on any GPU with a Vulkan 1.1 driver.
 - One option chooses the GPU backend, `--gpu`; by default (`auto`) Pithos picks the fastest one
   measured for the model ([Choosing the GPU](#choosing-the-gpu)).
 - **An Xbox app** (Xbox One, and Series S experimentally): the server runs on a console in Developer Mode, with a status and chat screen
   on the TV, and with LFM3-Audio-2B a full-screen voice assistant used through the controller's
-  headset.
+  headset. With a USB SSD, the console also runs LFM2.5-8B, a model larger than its memory.
 - Works with models larger than the free RAM (asynchronous read-ahead, expert prediction).
 - OpenAI-compatible HTTP server with prompt reuse across turns, also after a restart.
 - **Speech** with LFM3-Audio-2B: `/v1/audio/transcriptions`, `/v1/audio/translations` and
@@ -811,7 +815,10 @@ Pithos runs on an **Xbox One or an Xbox Series S in Developer Mode** as a UWP ap
 The console becomes an OpenAI-compatible server for your home network, with Pandora in the browser of
 any PC or phone, and the TV shows the server state and a chat with the model. Tested on an Xbox One S
 with **LFM3-1.7B** and **LFM3-Audio-2B**, one at a time, switched with one command
-([Models for the Xbox](#models-for-the-xbox); the 24B model does not fit in the console's memory). On
+([Models for the Xbox](#models-for-the-xbox)), and with **LFM2.5-8B-A1B** read from a USB SSD: a
+model larger than the console's memory, at about 10 tokens per second
+([Larger models from a USB drive](#larger-models-from-a-usb-drive); the 24B model is too large even
+so). On
 an **Xbox Series S** (experimental) [@Blitzkrieg-PMKC](https://github.com/Blitzkrieg-PMKC) ran LFM3-Audio-2B with the whole forward pass on the GPU,
 voice included ([issue #4](https://github.com/benmaster82/Pithos/issues/4)). With
 LFM3-Audio-2B the console also **hears and speaks**: you talk into the headset plugged into the
@@ -819,7 +826,7 @@ controller, and the answer is shown and read aloud, all on the console
 ([Voice and Talk mode](#voice-and-talk-mode)).
 
 **Without building it**: the ready-made, signed package
-[Pithos.X Server 0.9.3.3](https://github.com/benmaster82/Pithos/releases/tag/xbox-0.9.3.3) installs from a
+[Pithos.X Server 0.9.3.21](https://github.com/benmaster82/Pithos/releases/tag/xbox-0.9.3.21) installs from a
 browser, with no tools on the PC ([The ready-made package](#the-ready-made-package)).
 
 The TV shows the state, a chat with the model, the addresses to connect to and the server log
@@ -858,10 +865,10 @@ the log). Since the GPU keeps its own copy of the weights, models up to about 2 
 Game mode.
 
 ### The ready-made package
-[Pithos.X Server 0.9.3.3](https://github.com/benmaster82/Pithos/releases/tag/xbox-0.9.3.3) is a signed package
-with Microsoft's C++ runtime, the recommended options, two diagnostics and a step-by-step guide
-(`INSTALL.md`). Everything is done from a browser on a PC on the same network, through the console's
-Device Portal:
+[Pithos.X Server 0.9.3.21](https://github.com/benmaster82/Pithos/releases/tag/xbox-0.9.3.21) is a signed package
+with Microsoft's C++ runtime, the recommended options (for a model in the app's storage and for one
+on a USB drive), three diagnostics and a step-by-step guide (`INSTALL.md`). Everything is done from a
+browser on a PC on the same network, through the console's Device Portal:
 
 1. In **Dev Home**, turn on the **Device Portal** and open `https://CONSOLE-IP:11443` on the PC.
 2. **My games & apps → Add**: install `Pithos.appx`, with `Microsoft.VCLibs.x64.14.00.appx` as its
@@ -876,7 +883,9 @@ Device Portal:
    `http://CONSOLE-IP:8080`.
 
 The model is not in the package: LFM3-Audio-2B (1.27 GB with its audio projector) or LFM3-1.7B
-(1.1 GB), from the links in [Models for the Xbox](#models-for-the-xbox).
+(1.1 GB), from the links in [Models for the Xbox](#models-for-the-xbox). For LFM2.5-8B on a USB
+SSD, `INSTALL.md` has its own part, the same as
+[Larger models from a USB drive](#larger-models-from-a-usb-drive) below.
 
 ### Voice and Talk mode
 With **LFM3-Audio-2B** loaded instead of LFM3-1.7B, the app adds voice. Nothing leaves the console:
@@ -926,8 +935,10 @@ To build the app yourself:
 - **For voice**: a headset with a 3.5 mm jack, plugged into the controller.
 
 ### Models for the Xbox
-Two models run on the console. The app's storage holds one at a time (with both, the upload fails
-with "not enough space on the disk"), and `deploy.py use` switches between them in one command.
+Two models run from the app's own storage. It holds one at a time (with both, the upload fails
+with "not enough space on the disk"), and `deploy.py use` switches between them in one command. A
+third, larger one, LFM2.5-8B-A1B, runs from a USB SSD
+([Larger models from a USB drive](#larger-models-from-a-usb-drive)).
 
 | Model | Files to download | What you get on the Xbox | Speed (Game mode) | `pithos.args` |
 |---|---|---|---|---|
@@ -971,6 +982,109 @@ again (the files already there are kept). Crash dumps, if you enabled them, take
 
 The models are not deleted from the PC: switching back means uploading again.
 
+### Larger models from a USB drive
+In Game mode the app gets about 5 GB of memory, and LFM2.5-8B-A1B is a 5.2 GB file. It still runs,
+from a USB SSD plugged into the console. Most of the model is made of *experts*: 32 small blocks
+in each of 22 of its 24 layers, of which every word (token) uses only 4. Pithos keeps the rest of the model in
+memory (0.45 GB) and reads an expert from the drive the first time a word needs it. The most used
+ones stay in the GPU's memory (about 3 GB) and in RAM, so after the first few answers 98–99% of the
+experts a word needs are already there, and the drive is barely touched.
+
+**What you need**
+
+- The app in **Game mode** (Dev Home → Pithos.X Server → View details → App type: Game). In App
+  mode the app gets about 1 GB of memory and this model is unusably slow.
+- A **USB 3 SSD**. A USB stick works too, only more slowly while the experts are read (measured on
+  the console: 313 MB/s from an SSD, 85 MB/s from a stick).
+- A **USB port on the back** of the console. On the Xbox One S the front port ran at USB 2 speed
+  (42 MB/s).
+- About 6 GB free on the drive.
+
+**Step by step**
+
+1. **Prepare the drive on the PC.** It must use the NTFS file system. To check: in File Explorer,
+   right-click the drive → *Properties* → *File system*. If it says something else (exFAT, FAT32),
+   right-click the drive → *Format* → *File system: NTFS* → *Start*. **Formatting erases everything
+   on the drive.**
+2. **Create a folder named `models`** at the top of the drive (for example `E:\models`). The app
+   looks for the model in that folder only.
+3. **Download the model into that folder**, without renaming it:
+   [LFM2.5-8B-A1B-Q4_K_M.gguf](https://huggingface.co/LiquidAI/LFM2.5-8B-A1B-GGUF/resolve/49c14831707011e64d70b2ebd8462ba08d608434/LFM2.5-8B-A1B-Q4_K_M.gguf)
+   (5,155,564,768 bytes, SHA-256 `4923ec14f06b968b74d663e5949867d2d9c3bf13a20b8be1a9f9af39989b2bb0`).
+4. **Eject the drive safely** (the icon near the clock → *Eject*), then plug it into a **back USB
+   port** of the console.
+5. **When the console asks what to do with the drive, choose *Use for media*.** Do not choose
+   *Format storage device*: that formats it for games, erases the model and makes the drive
+   unreadable for the app. The drive must then be listed in **Settings → System → Storage**.
+6. **Tell the app to use it.** Upload a `pithos.args` file into LocalState (as in
+   [The ready-made package](#the-ready-made-package), step 5) containing this line:
+
+   ```
+   -t 6 --gpu d3d12 --cache-mb 256 --stream-experts 3600 -m LFM2.5-8B-A1B-Q4_K_M.gguf
+   ```
+
+   The ready-made package has this file as `config-usb-drive/pithos.args`. From a PC with the
+   source, `python xbox\deploy.py --xbox CONSOLE-IP use-drive E:\models\LFM2.5-8B-A1B-Q4_K_M.gguf`
+   writes it and restarts the app.
+7. **Start the app.** After about a minute the TV shows the addresses. The first answers are slower
+   (about 8 tokens per second) while the most used experts are read; then about 10.
+
+**How the app finds the model.** `-m` names the file; the app opens it from the `models` folder of
+any drive, whatever letter the console gave it (`E:`, or a later one when several drives are
+plugged in). After a restart the drive can take a few seconds to appear, so the app waits up to
+30 seconds. If the model is still not there (the drive is unplugged, or the folder or the file
+has another name), the app starts with the model in its own storage, if there is one, and the log
+says so. A good setup is therefore LFM3-Audio-2B in the app's storage and LFM2.5-8B on the drive:
+with the drive plugged in you get the larger model, without it the voice assistant. Saved
+conversations stay in the app's storage either way; the app never writes to the drive.
+
+**Measured** on the Xbox One S in Game mode, with the options above (stress test: two long coding
+conversations and long fresh prompts, 14 requests, no failures):
+
+| LFM2.5-8B-A1B Q4_K_M from a USB SSD | Speed |
+|---|---:|
+| Writing an answer, short conversation | 10–11.5 tokens/s |
+| Writing an answer, 4,500–5,000 tokens into the conversation | 9.3–9.8 tokens/s |
+| Reading a new prompt of 1,000 tokens | 40 tokens/s |
+| Reading a new prompt of 3,900 tokens | 29 tokens/s |
+| Experts already in memory, after the first answers | 98–99% |
+
+The whole forward pass runs on the GPU: attention, convolutions, the norms and the experts it
+holds. The CPU only chooses each word's experts and computes the few that are in RAM rather than in
+GPU memory. That is why the speed holds as the conversation grows: with the GPU doing only the
+matrix products, the same test dropped from 11 to 5.5 tokens/s at 4,500 tokens, and new prompts of
+3,900 tokens were read at 17 tokens/s.
+
+**Why `--stream-experts 3600`.** It is the memory, in MB, the experts may use in all. With 3,900
+the console ran out of memory during long conversations; the app then gives some back (the log says
+`note: the memory ends`) and carries on, more slowly. 3,600 kept the app at a steady 4.9 GB.
+
+**The log** (`LocalState\pithos.log`, the Download button in the portal's File explorer) confirms
+each step:
+
+```
+pithos: model E:\models\LFM2.5-8B-A1B-Q4_K_M.gguf (5.16 GB)                 <- found on the drive
+experts: read from the file when needed, up to 3600 MB of their 4.34 GB in memory (...)
+Direct3D 12: 258 of 258 expert slots of 6.84 MB                             <- experts in GPU memory
+     whole forward pass on the GPU (the CPU picks the experts), 192 MB of KV cache, ...
+    experts: 98.6% already in memory | 14000 MB read from the file in 86.8 s = 161 MB/s   <- after each answer
+```
+
+**If something goes wrong**
+
+| The log says | What to do |
+|---|---|
+| `... cannot be opened ..., nor found in the models folder of a drive: using the model in LocalState` | Check that the folder is called `models`, at the top of the drive, that the file name is exactly the one in `pithos.args`, and that the drive was set up as *Use for media* |
+| `waiting for ... (Windows error 2)` or `(Windows error 5)`, then `found as E:\models\...` | normal: the app first tries the name alone, and right after a start the drive is not readable yet |
+| `... (Windows error 3)`, and the drive is missing from the console's **Settings → System → Storage** | the console has not mounted the drive, usually because it was unplugged from the PC without *Eject*: plug it into the PC, let Windows repair it if it asks, eject it, plug it into a back port and choose *Use for media*; if it is still missing, restart the console fully (hold the power button for 10 seconds) |
+| read speeds around 40 MB/s after each answer | the drive is in the front port (USB 2): move it to the back |
+| `no Direct3D 12 device (0x887a0004)` | the app is in App mode: set it to Game again (needed after every update) |
+| `note: the memory ends: ...` | lower `--stream-experts`, for example to 3300 |
+
+Voice needs LFM3-Audio-2B, so it is not available with LFM2.5-8B. The 24B model has not been tried
+this way: its experts take three times the space, so far fewer of them would fit in memory and many
+more would be read from the drive. On an Xbox Series S this has not been tried yet.
+
 ### Building the app
 From the Pithos folder, on the PC:
 
@@ -992,6 +1106,7 @@ authentication):
 ```
 python xbox\deploy.py --xbox CONSOLE-IP install                        the app and its VCLibs dependency
 python xbox\deploy.py --xbox CONSOLE-IP use models\LFM3-1.7B-Q4_K_M.gguf   a model, its options, start
+python xbox\deploy.py --xbox CONSOLE-IP use-drive E:\models\MODEL.gguf     a model on the USB drive
 python xbox\deploy.py --xbox CONSOLE-IP log                            the server log
 python xbox\deploy.py --xbox CONSOLE-IP files                          the app's LocalState folder
 python xbox\deploy.py --xbox CONSOLE-IP launch                         start the app
@@ -1429,6 +1544,7 @@ checkpoint and only processes the rest:
 | `--kernels K` | force the CPU kernels: `auto`, `scalar` or `avx` (the set for CPUs without AVX2) |
 | `--prefetch` / `--no-prefetch` | expert read-ahead (default: on when the model exceeds the free RAM) |
 | `--mlock` | try to lock the model in RAM |
+| `--stream-experts MB` | models with routed experts: at most MB of experts in memory, the others read from the file when a token needs them ([Memory and disk](#memory-and-disk-model-larger-than-ram)); ignored, with a note, for a model without experts |
 | `--bench [PP,TG]` | benchmark with a per-operation profile (the context grows to fit PP unless `--ctx` is given) |
 | `--ppl FILE` | perplexity with the same method as `llama-perplexity` |
 | `--tokenize TEXT` | print the token ids |
@@ -1454,15 +1570,18 @@ checkpoint and only processes the rest:
 |---|---|---|
 | `auto` (default) | dense models (LFM3), Qwen3.6 and Inkling 2 Mini: the whole forward pass through Vulkan, on a **discrete NVIDIA GPU** only (Qwen3.6 and Inkling keep their most used experts in VRAM, the others run on the CPU); the LFM2.5 models with experts (24B and 8B), or without such a GPU: OpenCL as below, on a dedicated GPU; otherwise the CPU | not having to choose |
 | `vulkan` | the whole forward pass of dense models, Qwen3.6 and Inkling 2 Mini; the matmuls of the LFM2.5 models with experts (Windows, Linux; experimental) | LFM3, Qwen3.6 and Inkling 2 Mini, fastest measured |
-| `d3d12` | the same through Direct3D 12 (Windows; Xbox in Game mode) | LFM3 on Windows, the Xbox |
+| `d3d12` | the same through Direct3D 12 (Windows; Xbox in Game mode); for the LFM2.5 models with experts, every step of a token and of a prompt on the GPU but the choice of the experts, which the CPU makes at each layer, computing itself those the GPU does not hold | LFM3 on Windows, the Xbox |
 | `opencl` | hot experts and all dense layers in VRAM, the other experts on the CPU in parallel; on a dedicated GPU with an int8 dot product in hardware, the prompt matmuls and the resident experts of the prompt too | the MoE models (LFM2.5-24B, 8B), fastest measured |
 | `opencl+vulkan`, `opencl+d3d12` | OpenCL as above, with the prompt matmuls on the other backend | GPUs where OpenCL leaves the prompt on the CPU |
 | `off` (`--cpu`) | nothing | machines without a usable GPU |
 
 Why the models differ: the 24B model (14.5 GB) does not fit in a 4 GB GPU, nor does the 8B one
 (5.2 GB), and only the OpenCL backend keeps the most used experts in VRAM (55% of the 8B's experts
-on the 4 GB GTX 1650); Vulkan and Direct3D 12 hold the dense layers only and
-leave the experts, most of the work, on the CPU. LFM3 fits whole, and there the
+on the 4 GB GTX 1650); Vulkan holds the dense layers only and leaves the experts, most of the
+work, on the CPU. Direct3D 12 runs the rest of the forward pass on the GPU too, and holds experts
+only with `--stream-experts`, for the Xbox; on the reference laptop OpenCL stays about twice as fast
+for these models (LFM2.5-8B, a 3,837-token prompt: 150 tok/s against 75, then 35 tok/s of
+generation against 20). LFM3 fits whole, and there the
 whole-pass backends are about 1.3 times faster than OpenCL on the prompt and 1.5 times in generation. `auto` uses Vulkan only on NVIDIA, the
 vendor it has been measured on; on integrated GPUs it stays off, since the CPU is faster there (on
 the reference laptop's Intel UHD: 10 tokens per second of generation against about 20 on the CPU).
@@ -1570,6 +1689,13 @@ for each of the 30 convolution layers.
   (`PrefetchVirtualMemory` / `madvise(WILLNEED)`). Cold prefill is 2–3× faster.
 - **Expert prediction**: during generation the next layer's router is applied to the current state.
   85% of the predicted experts are correct, and those not used recently are read ahead.
+- **Experts read on demand** (`--stream-experts MB`), for machines where the operating system
+  cannot page the model in and out by itself, such as the Xbox: everything but the routed experts
+  is read into memory at the start, and an expert is read from the file the first time a token
+  needs it. At most MB of experts stay in memory, the least recently used leaving first; with
+  Direct3D 12 the most used of them live in GPU memory, the others in RAM, where the CPU computes
+  them. If the memory runs out before the budget, the experts in RAM give back 256 MB and stop
+  growing, and the log says so. A model without routed experts ignores the option.
 
 ### GPU (optional, any OpenCL GPU)
 - **Runtime loading:** `OpenCL.dll` / `libOpenCL.so` is loaded at runtime. Without a driver the
