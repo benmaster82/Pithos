@@ -231,6 +231,7 @@ void disk_probe(const std::wstring &local) {
         fclose(f);
         wchar_t w[1024];
         if (MultiByteToWideChar(CP_UTF8, 0, line, -1, w, 1024)) cand = trim(w);
+        if (cand.find(L'\\') == std::wstring::npos) cand.clear();   // not a path (the package's file holds "1")
         if (!cand.empty()) fprintf(stderr, "disk-probe: file named in disk-probe: %s\n", u8(cand).c_str());
     }
     std::wstring found;

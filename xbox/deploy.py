@@ -29,8 +29,9 @@ chooses pithos.args, --no-launch does not start the app.
 
 "use-drive" picks a model on a USB drive plugged into the console (NTFS, set up for media, on a
 rear port: a front port can run an SSD at USB 2 speed). Nothing is uploaded or deleted: it writes
-pithos.args with -m PATH (--speech: the speech settings too, for LFM3-Audio, whose projector must
-be next to it) and restarts the app. The model in LocalState stays: the app uses it when the
+pithos.args with -m PATH and --stream-experts 3600 (--speech: the speech settings instead, for
+LFM3-Audio, whose projector must be next to it) and restarts the app. If the drive gets another
+letter, the app finds the model in the models folder of any drive. The model in LocalState stays: the app uses it when the
 drive is missing, and "use" goes back to it. The model's conversations are kept in LocalState.
 
 The portal uses a self-signed certificate, so TLS verification is off. --user/--password are
@@ -228,6 +229,9 @@ def cmd_stop(px, a):
 # pithos.env: the speech depth decoder on the GPU, the codec on the engine's threads.
 CACHE_MB = 256
 ARGS_TEXT, ARGS_SPEECH = f"-t 6 --gpu d3d12 --cache-mb {CACHE_MB}", f"-t 5 --gpu d3d12 --cache-mb {CACHE_MB}"
+# a model on the drive: its experts read when needed, 3600 MB of them in memory (more ran the One S
+# out of memory in long conversations); a model without experts ignores it
+ARGS_DRIVE = ARGS_TEXT + " --stream-experts 3600"
 ENV_SPEECH = {"PITHOS_SPEECH_DX": "1", "PITHOS_SPEECH_CODEC_THREADS": "0"}
 # a model's saved conversations are kept on the PC while another model is on the console
 CACHE_HOME = os.path.join(ROOT, "build-xbox", "conversations")
@@ -374,7 +378,7 @@ def cmd_use(px, a):
 def cmd_use_drive(px, a):
     path = a.path.strip('"')
     if not path.lower().endswith(".gguf") or ":" not in path: sys.exit(f"{path}: give the model's full path on the console, e.g. E:\\models\\MODEL.gguf")
-    args = (a.args or (ARGS_SPEECH if a.speech else ARGS_TEXT)) + f' -m "{path}"'
+    args = (a.args or (ARGS_SPEECH if a.speech else ARGS_DRIVE)) + f' -m "{path}"'
     p = need_package(px)
     env = None
     if a.speech:

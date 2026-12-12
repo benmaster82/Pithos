@@ -182,6 +182,20 @@ static bool can_read(const std::wstring &path, DWORD *err, unsigned long long *s
     return true;
 }
 
+// The model "-m" chose: the path itself, else a file of the same name in the models folder of a
+// drive (the console gives a USB drive the first free letter, E: or a later one), else an empty
+// string with the error of the path.
+static std::wstring locate(const std::wstring &chosen, DWORD *err, unsigned long long *size) {
+    if (can_read(chosen, err, size)) return chosen;
+    const std::wstring name = chosen.substr(chosen.find_last_of(L"\\/") + 1);   // npos + 1: all of it
+    for (wchar_t d = L'D'; d <= L'Z'; d++) {
+        const std::wstring p = std::wstring(1, d) + L":\\models\\" + name;
+        DWORD e = 0;
+        if (p != chosen && can_read(p, &e, size)) return p;
+    }
+    return L"";
+}
+
 // The words of pithos.args, split at spaces and line ends; "double quotes" keep a path with spaces.
 static std::vector<std::string> split_args(const std::string &s) {
     std::vector<std::string> out;
@@ -230,7 +244,8 @@ static void server_thread(std::wstring local) {
 
     // LocalState\pithos.args: more options (for example "-t 6 --gpu d3d12"), separated by spaces or
     // lines; they come after the defaults, so they also override them. "-m PATH" there picks a
-    // model outside LocalState, on a USB drive (for example -m E:\models\MODEL.gguf)
+    // model outside LocalState, on a USB drive (for example -m E:\models\MODEL.gguf, or just
+    // -m MODEL.gguf: see locate)
     std::vector<std::string> extra = split_args(read_tail(local + L"\\pithos.args", 4096)), more;
     std::wstring chosen;
     bool cache_dir = false;
@@ -245,10 +260,15 @@ static void server_thread(std::wstring local) {
     // the drive may still be mounting after a restart: up to 30 s, then the model in LocalState
     for (int i = 0; !chosen.empty(); i++) {
         DWORD e = 0;
-        if (can_read(chosen, &e, &size)) { model = chosen; break; }
+        model = locate(chosen, &e, &size);
+        if (!model.empty()) {
+            if (model != chosen) fprintf(stderr, "pithos: %s from pithos.args found as %s\n", utf8(chosen).c_str(), utf8(model).c_str());
+            break;
+        }
         if (i == 0) fprintf(stderr, "pithos: waiting for %s from pithos.args (Windows error %lu)\n", utf8(chosen).c_str(), e);
         if (i == 6) {
-            fprintf(stderr, "pithos: %s cannot be opened (Windows error %lu): using the model in LocalState\n", utf8(chosen).c_str(), e);
+            fprintf(stderr, "pithos: %s cannot be opened (Windows error %lu), nor found in the models folder of a drive: "
+                            "using the model in LocalState\n", utf8(chosen).c_str(), e);
             break;
         }
         Sleep(5000);
