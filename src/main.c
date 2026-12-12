@@ -1080,8 +1080,12 @@ static int real_main(int argc, char **argv) {
     map_set_sparse(0);
     if (!loaded) { fprintf(stderr, "error: %s\n", err); return 1; }
     if (a.stream_mb > 0 && !model_stream_experts(&m, (size_t)a.stream_mb << 20)) {
-        fprintf(stderr, "error: --stream-experts needs a model with routed experts\n");
-        return 1;
+        /* no routed experts (the Xbox app falls back to the uploaded model with the drive model's
+         * options): the option does not apply, and the file is mapped again as usual */
+        fprintf(stderr, "note: --stream-experts ignored: this model has no routed experts\n");
+        model_free(&m);
+        a.stream_mb = 0;
+        if (!model_load(&m, a.model, err, sizeof(err))) { fprintf(stderr, "error: %s\n", err); return 1; }
     }
     if (CHAT_IS_QWEN(chat_family(&m))) {
         /* Qwen3.6's and Qwen4's model cards, thinking mode: near-greedy sampling makes it repeat itself while it
