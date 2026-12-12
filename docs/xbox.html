@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#000000">
   <title>Pithos.X Server — a recent LLM on an Xbox One</title>
-  <meta name="description" content="An Xbox One S from a living room became a private AI: LFM3 on the console's GPU at 29.5 tokens per second, served to the whole house, and a voice assistant you talk to through the controller's headset, fully offline. Now also on the Xbox Series S, experimentally.">
+  <meta name="description" content="An Xbox One S from a living room became a private AI: LFM3 on the console's GPU at 29.5 tokens per second, served to the whole house, a voice assistant you talk to through the controller's headset, and with a USB SSD an 8-billion-parameter model larger than the console's memory. Fully offline. Now also on the Xbox Series S, experimentally.">
   <link rel="canonical" href="https://benmaster82.github.io/Pithos/xbox.html">
   <meta property="og:type" content="article">
   <meta property="og:locale" content="en_US">
@@ -28,9 +28,10 @@
   <link rel="stylesheet" href="theme-hack.css">
   <link rel="stylesheet" href="engine.css">
   <link rel="stylesheet" href="simple.css">
-  <link rel="stylesheet" href="xbox.css?v=4">
+  <link rel="stylesheet" href="xbox.css?v=6">
   <script>document.documentElement.classList.add('js')</script>
   <script src="xbox.js?v=2" defer></script>
+  <script src="xbox-iso.js?v=5" defer></script>
 </head>
 <body class="x-page">
   <svg class="svg-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
@@ -54,10 +55,10 @@
   <main id="main">
     <section class="x-hero wrap" aria-labelledby="x-title">
       <div class="x-hero-copy">
-        <div class="eyebrow"><span class="status-dot"></span> PITHOS.X SERVER / XBOX ONE S · SERIES S / LFM3</div>
+        <div class="eyebrow"><span class="status-dot"></span> PITHOS.X SERVER / XBOX ONE S · SERIES S / LFM3 · LFM2.5-8B</div>
         <h1 id="x-title">Old hardware.<br><em>New intelligence.</em></h1>
-        <p class="x-lead">The game console under the TV was designed in 2013. Today it runs a recent language model at <strong>29.5 tokens per second</strong>, answers every phone and computer in the house, and <strong>talks back</strong>: plug a headset into the controller, ask, and hear the answer. No cloud, no new hardware. On an Xbox Series S, experimentally, it writes at <strong>64–90 tokens per second</strong>.</p>
-        <div class="x-hero-actions"><a class="button button-dark" href="#voice">See it talk <svg aria-hidden="true" class="icon"><use href="#i-arrow"/></svg></a><a class="text-link" href="#story">Read the story <span>↓</span></a><a class="text-link" href="#try">Install it on your console <span>↗</span></a></div>
+        <p class="x-lead">The game console under the TV was designed in 2013. Today it runs a recent language model at <strong>29.5 tokens per second</strong>, answers every phone and computer in the house, and <strong>talks back</strong>: plug a headset into the controller, ask, and hear the answer. No cloud, no new hardware. With a USB SSD it also runs <strong>a model larger than its own memory</strong>, at about 10 tokens per second. On an Xbox Series S, experimentally, it writes at <strong>64–90 tokens per second</strong>.</p>
+        <div class="x-hero-actions"><a class="button button-dark" href="#voice">See it talk <svg aria-hidden="true" class="icon"><use href="#i-arrow"/></svg></a><a class="text-link" href="#story">Read the story <span>↓</span></a><a class="text-link" href="#usb">A model from a USB SSD <span>↓</span></a><a class="text-link" href="#try">Install it on your console <span>↗</span></a></div>
       </div>
       <figure class="x-hero-shot">
         <div class="x-live"><img src="xbox-talk.png" width="1280" height="720" alt="Talk mode on the TV: the Pithos mark between layers of a neural network, the spoken question and the answer as subtitles."></div>
@@ -208,12 +209,13 @@
               <li>OpenAI-compatible API at <code>/v1</code>, with streaming and tool calls</li>
               <li>A chat on the TV, used with the gamepad</li>
               <li>With LFM3-Audio-2B: push-to-talk, spoken answers, Talk mode and hands-free</li>
+              <li>With a USB SSD: LFM2.5-8B-A1B, a larger model for better answers (text only)</li>
               <li>Agent mode with file tools, calculator and date</li>
               <li>Prompt reuse saved on the console</li>
             </ul></div>
             <div><h3>Honest limits</h3><ul class="x-list is-limits">
-              <li>Tested on an Xbox One S with LFM3-1.7B and LFM3-Audio-2B, and by one tester on an Xbox Series S; the 24B model does not fit</li>
-              <li>The app's storage holds one model at a time; switching re-uploads it (a few minutes)</li>
+              <li>Tested on an Xbox One S with LFM3-1.7B, LFM3-Audio-2B and, from a USB SSD, LFM2.5-8B-A1B, and by one tester on an Xbox Series S; the 24B model has not been tried</li>
+              <li>The app's storage holds one model at a time; switching re-uploads it (a few minutes). A second one can live on a USB drive</li>
               <li>On the One S speech runs at 0.87× real time, so a long answer starts after a longer wait</li>
               <li>Game mode must be set again after every reinstall</li>
               <li>No shell commands, MCP servers or web search inside the sandbox</li>
@@ -265,12 +267,39 @@
           <p class="x-note">Experimental: one console, one model so far. The GPU probe measures half of the Series S's 4 TFLOPS on paper, and since the GPU keeps its own copy of the weights, models up to about 2 GB fit in Game mode's 5 GB.</p>
         </div>
       </section>
+
+      <section class="x-chapter x-chapter-wide wrap" id="usb" aria-labelledby="c11">
+        <div class="x-chapter-num">10</div>
+        <div class="x-chapter-body">
+          <span class="eyebrow">NEW · A USB SSD · LFM2.5-8B-A1B</span>
+          <h2 id="c11">A model larger than the console.</h2>
+          <p>In Game mode the app gets about 5 GB of memory. LFM2.5-8B-A1B, Liquid AI's 8-billion-parameter model, is a 5.2 GB file: a larger model, with more knowledge and steadier reasoning than the small ones. On a PC the operating system would read the parts that do not fit from the disk as they are needed. On the console it refuses: a file larger than the memory cannot even be opened that way.</p>
+          <p>Most of this model is made of <strong>experts</strong>: 32 small networks in each of 22 layers, and every word asks for only 4 of them. So Pithos keeps everything else in memory, 0.45 GB, and treats the experts like books in a library. The first time a word needs one, it is read from a <strong>USB SSD</strong> plugged into the back of the console. If it is needed again, it is already on the shelf.</p>
+          <figure class="x-iso" aria-labelledby="iso-flow-cap">
+            <svg data-iso="flow" role="img" aria-label="An isometric Xbox with a USB SSD on a cable. Experts travel from the SSD into the console and up to two shelves of memory: the GPU's, with 465 experts, and the RAM's, with about 100 more. The experts each word uses light up, almost always on the GPU shelf."></svg>
+            <figcaption id="iso-flow-cap">Two shelves of memory, one library on the drive. The GPU holds the 465 most used experts (3 GB), the RAM about 100 more; the drive has all 704. After the first few answers, <strong>98–99% of the experts a word asks for are already on a shelf</strong>, and the SSD is barely touched.</figcaption>
+          </figure>
+          <p>Reading was the easy part. At first the GPU only did the matrix products, and the console's old CPU cores did everything else: attention, the convolutions, the norms. Attention looks back at the whole conversation, so the longer it got, the slower the console wrote: from 11 tokens per second to 5.5 after 4,500 tokens. Now <strong>the GPU runs the whole word</strong>. It stops once per layer, so the CPU can choose the 4 experts; those on the GPU shelf are computed right there, the few in RAM by the CPU, and the GPU adds them up.</p>
+          <figure class="x-iso" aria-labelledby="iso-speed-cap">
+            <div class="x-iso-legend"><span class="is-before">GPU for the matrix products only</span><span class="is-after">the whole word on the GPU</span></div>
+            <svg data-iso="speed" role="img" aria-label="Isometric columns, tokens per second as the conversation grows. With the GPU doing only the matrix products: 10.8, 8.8, 6.9, 6.1, 5.6 and 5.4 at 30, 1,000, 2,100, 3,400, 4,000 and 4,800 tokens. With the whole word on the GPU: 10.8, 9.7, 9.9, 10.6, 10.3 and 9.8."></svg>
+            <figcaption id="iso-speed-cap">Writing speed in tokens per second (the columns) at 30 to 4,800 tokens of conversation already written (below them), Xbox One S, Game mode: the same stress test of two long coding conversations, its second round. Before, with 3,900 MB of experts in memory; after, with 3,600 MB.</figcaption>
+          </figure>
+          <dl class="x-spec">
+            <div><dt>WRITING · SHORT CONVERSATION</dt><dd><strong>10–11.5 tok/s</strong></dd></div>
+            <div><dt>WRITING · 4,500–5,000 TOKENS IN</dt><dd><strong>9.3–9.8 tok/s</strong>, was 5.4–5.6</dd></div>
+            <div><dt>READING A NEW PROMPT</dt><dd><strong>40 tok/s</strong> at 1,000 tokens, <strong>29</strong> at 3,900; was 31 and 18</dd></div>
+            <div><dt>THE SSD, BACK PORT</dt><dd><strong>300 MB/s</strong>; the One S's front port ran at USB 2 speed, 42 MB/s</dd></div>
+          </dl>
+          <p class="x-note">The drive is a second home for a model, not a replacement. If it is unplugged when the app starts, the app waits 30 seconds, then starts with the model in its own storage: keep LFM3-Audio-2B there, and the console is the large model with the drive and the voice assistant without it. The app never writes to the drive. Tested on an Xbox One S; not yet on a Series S.</p>
+        </div>
+      </section>
     </article>
 
     <section class="x-try section-space wrap" id="try" aria-labelledby="try-title">
       <div class="section-heading"><span class="eyebrow">TRY IT</span><h2 id="try-title">Turn your console into a server.</h2></div>
-      <p class="x-lead">The latest package is <strong>Pithos.X Server 0.9.3.3</strong> (experimental): the signed app, Microsoft's C++ runtime, the recommended options and a guide. Everything is done from a browser on a PC on the same network: no Visual Studio, no Python, no compiling.</p>
-      <div class="x-hero-actions"><a class="button button-dark" href="https://github.com/benmaster82/Pithos/releases/download/xbox-0.9.3.3/Pithos.X-Server-0.9.3.3-xbox.zip">Download the package (1.6 MB) <svg aria-hidden="true" class="icon"><use href="#i-download"/></svg></a><a class="text-link" href="https://github.com/benmaster82/Pithos/releases/tag/xbox-0.9.3.3" target="_blank" rel="noopener noreferrer">Release notes <span>↗</span></a></div>
+      <p class="x-lead">The latest package is <strong>Pithos.X Server 0.9.3.21</strong> (experimental): the signed app, Microsoft's C++ runtime, the recommended options for a model in the app's storage and for one on a USB drive, and a step-by-step guide. Everything is done from a browser on a PC on the same network: no Visual Studio, no Python, no compiling.</p>
+      <div class="x-hero-actions"><a class="button button-dark" href="https://github.com/benmaster82/Pithos/releases/download/xbox-0.9.3.21/Pithos.X-Server-0.9.3.21-xbox.zip">Download the package (1.6 MB) <svg aria-hidden="true" class="icon"><use href="#i-download"/></svg></a><a class="text-link" href="https://github.com/benmaster82/Pithos/releases/tag/xbox-0.9.3.21" target="_blank" rel="noopener noreferrer">Release notes <span>↗</span></a></div>
       <ol class="x-try-steps">
         <li><strong>Developer Mode.</strong> Activate it with the Xbox Dev Mode app (<a href="https://learn.microsoft.com/windows/uwp/xbox-apps/devkit-activation" target="_blank" rel="noopener noreferrer">Microsoft's guide ↗</a>). In Dev Home, turn on the <strong>Device Portal</strong> and open <code>https://CONSOLE-IP:11443</code> on the PC.</li>
         <li><strong>Install the app.</strong> In the portal, <strong>My games &amp; apps → Add</strong>: choose <code>Pithos.appx</code>, then <code>Microsoft.VCLibs.x64.14.00.appx</code> as its dependency, and <strong>Start</strong>.</li>
@@ -279,7 +308,23 @@
         <li><strong>Upload the options and a model.</strong> <strong>File explorer → LocalAppData → Pithos.Server_6haz85rfyph88 → LocalState</strong>: upload <code>config/pithos.args</code>, <code>config/pithos.env</code>, then the model, with the <code>mmproj-</code> file first for voice (below).</li>
         <li><strong>Start and connect.</strong> <strong>Launch/Resume</strong>: with the GPU the server is ready after about a minute. Open <code>http://CONSOLE-IP:8080</code> from any device in the house, or pick up the controller.</li>
       </ol>
-      <p class="x-small">The package's <code>INSTALL.md</code> has every step in detail, the server log explained, and what to send us from an Xbox Series X|S.</p>
+
+      <h3 class="x-build-title">Add the larger model, from a USB SSD</h3>
+      <div class="x-drive">
+        <figure class="x-iso" aria-labelledby="iso-drive-cap">
+          <svg data-iso="drive" role="img" aria-label="An isometric USB SSD with a folder named models on it, and the model file dropping into the folder."></svg>
+          <figcaption id="iso-drive-cap">The one thing that matters: the model goes into a folder named <code>models</code> at the top of the drive.</figcaption>
+        </figure>
+        <ul class="x-check">
+          <li><strong>On the PC</strong>, the drive uses <strong>NTFS</strong> (File Explorer → right-click the drive → Properties).</li>
+          <li>Create a folder named exactly <code>models</code> at the top of the drive, and download <a href="https://huggingface.co/LiquidAI/LFM2.5-8B-A1B-GGUF/resolve/49c14831707011e64d70b2ebd8462ba08d608434/LFM2.5-8B-A1B-Q4_K_M.gguf">LFM2.5-8B-A1B-Q4_K_M.gguf ↗</a> into it, without renaming it: 5,155,564,768 bytes.</li>
+          <li><strong>Eject</strong> the drive from the PC, then plug it into a <strong>back</strong> USB port of the console.</li>
+          <li>When the console asks, choose <strong>Use for media</strong>. The drive must then appear in Settings → System → Storage.</li>
+          <li class="is-no">Never <strong>Format storage device</strong>: it erases the model and the app can no longer read the drive.</li>
+          <li>Upload the package's <code>config-usb-drive/pithos.args</code> into LocalState, as in step 5, and start the app. It finds the model on any drive letter.</li>
+        </ul>
+      </div>
+      <p class="x-small">The package's <code>INSTALL.md</code> has every step in detail (part A for the voice assistant, part B for the USB drive), what the server log should say, a table of problems and their fixes, and what to send us from an Xbox Series X|S.</p>
 
       <h3 class="x-build-title">Or build it yourself</h3>
       <ol class="x-try-steps">
@@ -291,9 +336,9 @@ xbox\build.cmd</code></pre></li>
       </ol>
 
       <div class="x-models" aria-labelledby="models-title">
-        <h3 id="models-title">Two models, one console.</h3>
-        <p>The app's storage holds one model at a time. Download them on the PC from Hugging Face, keeping the audio projector next to its model. With the package, upload them from the portal as above. With your own build, <code>use</code> switches whenever you like: it stops the app, removes the other model, uploads the new one (the projector first, so the voice is there from the start), writes the recommended options and starts the app again.</p>
-        <div class="x-model-cards">
+        <h3 id="models-title">Three models, one console.</h3>
+        <p>The app's storage holds one model at a time; a third, larger one runs from a USB SSD. Download them on the PC from Hugging Face, keeping the audio projector next to its model. With the package, upload them from the portal as above. With your own build, <code>use</code> switches whenever you like: it stops the app, removes the other model, uploads the new one (the projector first, so the voice is there from the start), writes the recommended options and starts the app again.</p>
+        <div class="x-model-cards is-three">
           <article>
             <span class="x-model-tag">Text · the fastest</span>
             <h4>LFM3-1.7B</h4>
@@ -314,6 +359,16 @@ xbox\build.cmd</code></pre></li>
             </ul>
             <pre><code>python xbox\deploy.py --xbox CONSOLE-IP use models\LFM3-Audio-2B-Q4_K_M.gguf</code></pre>
           </article>
+          <article>
+            <span class="x-model-tag">Text · the largest · USB SSD</span>
+            <h4>LFM2.5-8B-A1B</h4>
+            <ul class="x-list">
+              <li>The same text features, with a larger model, read from a USB SSD in a back port</li>
+              <li>On the One S, Game mode: 10–11.5 tok/s writing, 9.3–9.8 deep into a conversation</li>
+              <li><a href="https://huggingface.co/LiquidAI/LFM2.5-8B-A1B-GGUF" target="_blank" rel="noopener noreferrer">LFM2.5-8B-A1B-Q4_K_M.gguf ↗</a> 5.2 GB, in the drive's <code>models</code> folder</li>
+            </ul>
+            <pre><code>python xbox\deploy.py --xbox CONSOLE-IP use-drive E:\models\LFM2.5-8B-A1B-Q4_K_M.gguf</code></pre>
+          </article>
         </div>
         <p class="x-small">Add <code>--dry-run</code> to see the steps first. The upload takes a few minutes over the network; with the GPU the server answers about a minute after the start. For voice, plug a headset into the controller's 3.5 mm jack and hold RT.</p>
       </div>
@@ -323,6 +378,6 @@ xbox\build.cmd</code></pre></li>
     <section class="closing-cta wrap"><div><span class="eyebrow">BEFORE YOU REPLACE IT.</span><h2>Old hardware is not obsolete. <em>It is waiting for software.</em></h2><p>Pithos is open source, written in C, with no dependencies.</p></div><a class="button button-dark" href="index.html">Discover Pithos <svg aria-hidden="true" class="icon"><use href="#i-arrow"/></svg></a></section>
   </main>
 
-  <footer class="wrap site-footer"><div><a class="brand" href="index.html"><img src="assets/pandora-mark.svg" width="27" height="27" alt=""><span>pithos<span class="brand-dot">.</span></span></a><p>Artificial intelligence. Closer to you.</p></div><div class="footer-links"><a href="https://github.com/benmaster82/Pithos" target="_blank" rel="noopener noreferrer">GitHub ↗</a><a href="https://github.com/benmaster82/Pithos#xbox-one-and-series-s" target="_blank" rel="noopener noreferrer">Xbox instructions ↗</a><a href="https://github.com/benmaster82/Pithos/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Code license ↗</a><a href="https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF" target="_blank" rel="noopener noreferrer">LFM3-1.7B ↗</a><a href="https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF" target="_blank" rel="noopener noreferrer">LFM3-Audio-2B ↗</a></div><div class="footer-bottom"><span>An open-source project by <a href="https://github.com/benmaster82" target="_blank" rel="noopener noreferrer">benmaster82</a>. Xbox is a trademark of Microsoft; this project is not affiliated with or endorsed by Microsoft.</span><span>MIT-licensed code · Model weights retain their own license.</span></div></footer>
+  <footer class="wrap site-footer"><div><a class="brand" href="index.html"><img src="assets/pandora-mark.svg" width="27" height="27" alt=""><span>pithos<span class="brand-dot">.</span></span></a><p>Artificial intelligence. Closer to you.</p></div><div class="footer-links"><a href="https://github.com/benmaster82/Pithos" target="_blank" rel="noopener noreferrer">GitHub ↗</a><a href="https://github.com/benmaster82/Pithos#xbox-one-and-series-s" target="_blank" rel="noopener noreferrer">Xbox instructions ↗</a><a href="https://github.com/benmaster82/Pithos/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Code license ↗</a><a href="https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF" target="_blank" rel="noopener noreferrer">LFM3-1.7B ↗</a><a href="https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF" target="_blank" rel="noopener noreferrer">LFM3-Audio-2B ↗</a><a href="https://huggingface.co/LiquidAI/LFM2.5-8B-A1B-GGUF" target="_blank" rel="noopener noreferrer">LFM2.5-8B-A1B ↗</a></div><div class="footer-bottom"><span>An open-source project by <a href="https://github.com/benmaster82" target="_blank" rel="noopener noreferrer">benmaster82</a>. Xbox is a trademark of Microsoft; this project is not affiliated with or endorsed by Microsoft.</span><span>MIT-licensed code · Model weights retain their own license.</span></div></footer>
 </body>
 </html>
