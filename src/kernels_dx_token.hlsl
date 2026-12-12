@@ -272,6 +272,19 @@ void conv_state(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
     }
 }
 
+// the routed experts of a MoE layer for one token: out = the CPU's weighted sum of its experts
+// (in IN) + the GPU's expert rows, weighted.  C0: dim, expert rows, out, count  C1.x: CPU sum
+// (offset in IN)  C2, C3: the weights of the GPU's experts
+[numthreads(256, 1, 1)]
+void moe_sum(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
+    const uint D = C0.x, i = gid.x * 256 + li;
+    const float w[8] = {asfloat(C2.x), asfloat(C2.y), asfloat(C2.z), asfloat(C2.w),
+                        asfloat(C3.x), asfloat(C3.y), asfloat(C3.z), asfloat(C3.w)};
+    float v = asfloat(IN.Load(C1.x + 4 * i));
+    for (uint k = 0; k < C0.w; k++) v += w[k] * ldu(C0.y + 4 * (k * D + i));
+    stu(C0.z + 4 * i, v);
+}
+
 // one q head of one token per group, over its cache positions in tiles of 256 with a running
 // softmax (no scores buffer), times the sigmoid output gate if any.
 // C0: hd, qkv, gate (or NONE), out   C1: k cache of this layer, v cache, kvd

@@ -47,7 +47,7 @@ int  dx_expert_put(Dx *d, int l, int e, int s);
 /* slot s holds no expert any more */
 void dx_expert_clear(Dx *d, int s);
 
-/* ---- whole forward pass (models without experts): every step of a token or of a prompt chunk
+/* ---- whole forward pass (routed experts: see dx_dense_set_moe): every step of a token or of a prompt chunk
  * on the GPU, which keeps its own KV cache ([n_attn][n_ctx][kvd] f16, like the CPU) and
  * convolution state. */
 /* 0 if the model or the GPU memory does not allow it; info says why, or what was set up */
@@ -59,6 +59,14 @@ int  dx_dense_init(Dx *d, const Model *m, int n_ctx, int n_batch, char *info, in
  * has no output: its attention sees the whole chunk). Returns 0 if the GPU failed. */
 int  dx_dense_forward(Dx *d, const float *x, int n, const float *rope_cs, const float *rope_swa, int pos0, float *logits,
                       float *x_last);   /* as vk_dense_forward */
+/* MoE models (single tokens only: prompt chunks take the matmuls-only path): at each MoE layer the
+ * pass stops after the FFN norm and fn gets the token's residual row x [dim]. fn picks the
+ * experts, writes those in GPU slots (dx_expert_put) to ids and their weights to w, at most
+ * DX_MOE_MAX, and returns their count; the weighted sum of the others goes to y [dim]. The GPU
+ * computes the first and adds both. Set it before dx_dense_forward. */
+#define DX_MOE_MAX 8
+typedef int (*DxMoeFn)(void *arg, int layer, const float *x, int *ids, float *w, float *y);
+void dx_dense_set_moe(Dx *d, DxMoeFn fn, void *arg);
 /* copy KV rows [r0, r1) / the convolution state between the host arrays and the GPU copy */
 void dx_dense_kv(Dx *d, uint16_t *kc, uint16_t *vc, int r0, int r1, int to_gpu);
 void dx_dense_conv(Dx *d, float *conv, int to_gpu);

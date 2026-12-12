@@ -968,6 +968,7 @@ struct Context {
     int pred[64], pred_n, pred_layer;
     int ik_step;                /* Inkling on Vulkan: the slots done in this pass (vk_moe_ik) */
     int rlog_ready;             /* moe_ffn: rlog already holds the router's logits (the GPU's) */
+    int dx_pick;                /* moe_ffn inside the Direct3D 12 pass: experts in GPU slots are left to it (dx_moe) */
     const float *pred_lg;       /* predict_next_experts: the next router's logits (the GPU's), or NULL */
     uint32_t tok_counter;       /* tokens processed since creation (never reset) */
     uint32_t *last_used;        /* [layer][expert] -> tok_counter at last use */
@@ -1217,7 +1218,8 @@ int ctx_set_dx(Context *c, struct Dx *d, char *info, int infolen) {
     info[0] = 0;
     c->dx_dense = d && !c->gpu_dense && !(dense && dense[0] == '0') &&
                   dx_dense_init(d, c->m, c->n_ctx, c->n_batch, info, infolen);
-    c->dx_chunks = c->dx_dense && !(chunks && chunks[0] == '0');   /* =0: prompts as before (matmuls only) */
+    /* =0: prompts as before (matmuls only), as always for MoE models */
+    c->dx_chunks = c->dx_dense && !c->m->n_expert && !(chunks && chunks[0] == '0');
     c->kv_gpu_n = 0;
     c->conv_gpu_ok = 0;
     return c->dx_dense;
@@ -2206,6 +2208,8 @@ int model_stream_experts(Model *m, size_t cap_bytes) {
     return 1;
 }
 
+#define XC_KEEP_BYTES ((size_t)256 << 20)   /* memory the RAM tier leaves once it has run out */
+
 /* The least recently used expert out, not one of the group being read (the current stamp): with GPU
  * slots, one in the slots of class f or in RAM (ram: in RAM only). 0 if there is none. */
 static int evict_one(const Model *m, int f, int ram) {
@@ -2251,12 +2255,15 @@ static void experts_need(Context *c, int l, const int *es, int n) {
     for (int i = 0; i < nm; i++) {
         while (!(x->dx && x->nfree[f]) && x->used + sz > x->cap && evict_one(m, f, 0)) {}
         while (!expert_io(L, miss[i], 1)) {
-            /* the memory ends before the budget: the RAM tier stays as large as it is now */
+            /* The memory ends before the budget: the RAM tier gives back XC_KEEP_BYTES more, room
+             * for the rest of the engine (a growing context, the server's buffers), and stays so */
             if (!map_out_of_memory() || !evict_one(m, f, 1)) {
                 fprintf(stderr, "error: cannot read expert %d of layer %d from the model file (%s)\n", miss[i], l, map_file_error());
                 exit(1);
             }
-            if (x->cap > x->used) fprintf(stderr, "note: the memory ends at %.0f MB of experts in RAM: no more of them there\n", x->used / 1048576.0);
+            const size_t target = x->used > XC_KEEP_BYTES ? x->used - XC_KEEP_BYTES : 0;
+            while (x->used > target && evict_one(m, f, 1)) {}
+            fprintf(stderr, "note: the memory ends: %.0f MB of experts in RAM from now on\n", x->used / 1048576.0);
             x->cap = x->used;
         }
         const int j = l * E + miss[i];
@@ -2363,7 +2370,14 @@ static void moe_ffn(Context *c, const Layer *L, int layer, int n) {
      * with the CPU computing the others (Vulkan: up to VK_MOE_MAX of them, prompt chunks have more) */
     int ng = 0;
     const int vk = !c->gpu && c->vk_exp && vk_moe_ready(c->vk, n * K < VK_MOE_MAX ? n * K : VK_MOE_MAX);
-    if (c->gpu || vk) {
+    if (c->dx_pick) {   /* one token: its experts in memory first, those that landed in GPU slots stay for the pass */
+        experts_need(c, layer, c->sel, K);
+        for (int i = 0; i < K; i++) {
+            c->on_gpu[i] = m->xc->slot[layer * E + c->sel[i]] >= 0;
+            if (c->on_gpu[i]) c->tok_a[i] = -1 - ng++;
+        }
+        c->stats.gpu_experts += (uint64_t)ng;
+    } else if (c->gpu || vk) {
         for (int i = 0; i < n * K; i++) {
             c->on_gpu[i] = vk ? ng < VK_MOE_MAX && vk_expert_resident(c->vk, layer, c->sel[i]) : gpu_resident(c->gpu, layer, c->sel[i]);
             if (c->on_gpu[i]) {
@@ -2388,7 +2402,7 @@ static void moe_ffn(Context *c, const Layer *L, int layer, int n) {
         if (!c->on_gpu[i]) cnt[c->sel[i]]++;
     off[0] = 0;
     for (int e = 0; e < E; e++) off[e + 1] = off[e] + cnt[e];
-    if (m->xc) {   /* the experts the CPU computes, read from the file if they are not in memory */
+    if (m->xc && !c->dx_pick) {   /* the experts the CPU computes, read from the file if they are not in memory */
         int es[MAX_EXPERT], ne = 0;
         for (int e = 0; e < E; e++)
             if (cnt[e]) es[ne++] = e;
@@ -2457,7 +2471,7 @@ static void moe_ffn(Context *c, const Layer *L, int layer, int n) {
             for (int i = 0; i < D; i++) o[i] += w * eo[i];
         }
     }
-    if (ng && !vk) {
+    if (ng && !vk && !c->dx_pick) {
         double tw = time_sec();
         gpu_moe_end(c->gpu, c->gy);
         c->stats.t_gpu_wait += time_sec() - tw;
@@ -2539,10 +2553,31 @@ void ctx_set_embeds(Context *c, const float *rows, int n) {
     c->n_ext = rows ? n : 0;
 }
 
-/* a token or a prompt chunk entirely on the Direct3D 12 GPU (models without experts) */
+/* LFM2-MoE on the Direct3D 12 GPU (dx_dense_set_moe): the routed experts of one layer for the token
+ * whose residual row is x; those in GPU slots go back to the pass, the CPU computes the others into y */
+static int dx_moe(void *arg, int layer, const float *x, int *ids, float *w, float *y) {
+    Context *c = (Context *)arg;
+    const Model *m = c->m;
+    const Layer *L = &m->layers[layer];
+    rmsnorm(c->h, x, L->ffn_norm, m->dim, m->eps);
+    c->dx_pick = m->xc && m->xc->dx;
+    moe_ffn(c, L, layer, 1);
+    int ng = 0;
+    for (int k = 0; c->dx_pick && k < m->n_expert_used; k++)
+        if (c->on_gpu[k]) {
+            ids[ng] = c->sel[k];
+            w[ng++] = c->selw[k];
+        }
+    c->dx_pick = 0;
+    memcpy(y, c->out, sizeof(float) * (size_t)m->dim);
+    return ng;
+}
+
+/* a token or a prompt chunk entirely on the Direct3D 12 GPU (MoE models: single tokens, dx_moe) */
 static void forward_dx(Context *c, const int *tokens, int n, float *logits) {
     const Model *m = c->m;
     const int D = m->dim, hd = m->head_dim, pos0 = c->pos;
+    if (m->n_expert) dx_dense_set_moe(c->dx, dx_moe, c);
     if (c->kv_gpu_n < pos0) {
         dx_dense_kv(c->dx, c->kc, c->vc, c->kv_gpu_n, pos0, 1);
         c->kv_gpu_n = pos0;

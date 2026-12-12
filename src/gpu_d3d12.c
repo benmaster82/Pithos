@@ -43,6 +43,7 @@ void dx_dense_kv(Dx *d, uint16_t *kc, uint16_t *vc, int r0, int r1, int to_gpu) 
     (void)d; (void)kc; (void)vc; (void)r0; (void)r1; (void)to_gpu;
 }
 void dx_dense_conv(Dx *d, float *conv, int to_gpu) { (void)d; (void)conv; (void)to_gpu; }
+void dx_dense_set_moe(Dx *d, DxMoeFn fn, void *arg) { (void)d; (void)fn; (void)arg; }
 
 #else
 
@@ -71,7 +72,7 @@ static const GUID DX_IID_Factory1 = {0x770aae78, 0xf26f, 0x4dba, {0xa8, 0x29, 0x
 #define DX_MV_TOKENS 12     /* fewer tokens: one matrix-vector product per token */
 
 enum { K_Q4_K, K_Q6_K, N_KERNELS };
-enum { T_RESID, T_QUANT, T_SILU, T_CONV, T_PREP, T_ATTN, T_CONV_CHUNK, T_CONV_STATE, T_ATTN_CHUNK,
+enum { T_RESID, T_QUANT, T_SILU, T_CONV, T_PREP, T_ATTN, T_CONV_CHUNK, T_CONV_STATE, T_ATTN_CHUNK, T_MOE_SUM,
        N_TOKEN_KERNELS };   /* kernels_dx_token.hlsl */
 enum { ROOT_CONST, ROOT_T0, ROOT_T1, ROOT_U0, ROOT_U1, ROOT_U2 };              /* root parameters */
 
@@ -369,10 +370,11 @@ static int create_pipeline(Dx *d, HMODULE lib) {
             return 0;
     }
     const BYTE *tcode[N_TOKEN_KERNELS] = {g_resid_norm, g_quant, g_silu_quant, g_shortconv, g_attn_prep, g_attention,
-                                          g_conv_chunk, g_conv_state, g_attn_chunk};
+                                          g_conv_chunk, g_conv_state, g_attn_chunk, g_moe_sum};
     const size_t tsize[N_TOKEN_KERNELS] = {sizeof(g_resid_norm), sizeof(g_quant), sizeof(g_silu_quant),
                                            sizeof(g_shortconv), sizeof(g_attn_prep), sizeof(g_attention),
-                                           sizeof(g_conv_chunk), sizeof(g_conv_state), sizeof(g_attn_chunk)};
+                                           sizeof(g_conv_chunk), sizeof(g_conv_state), sizeof(g_attn_chunk),
+                                           sizeof(g_moe_sum)};
     for (int k = 0; k < N_TOKEN_KERNELS; k++) {
         D3D12_COMPUTE_PIPELINE_STATE_DESC pd;
         memset(&pd, 0, sizeof(pd));
@@ -825,6 +827,10 @@ typedef struct DxDense {
     DxBuf in, lrb;                  /* the tokens' input (upload), logits (readback) */
     size_t kv_half;                 /* bytes of the key half of kv */
     size_t o_x, o_out, o_tmp, o_hq, o_big, o_gate, o_fg, o_fu, o_fq, o_sc, o_logits;
+    int n_moe, Fe;                  /* MoE layers, the experts' FFN size */
+    size_t o_eo, y_off;             /* the GPU's expert rows; the CPU's sum of the others (in `in`) */
+    DxMoeFn moe;
+    void *moe_arg;
 } DxDense;
 
 static void dense_free(Dx *d) {
@@ -868,11 +874,15 @@ int dx_dense_init(Dx *d, const Model *m, int n_ctx, int n_batch, char *info, int
     /* a bidirectional block stack (the LFM3-Audio depth decoder) has no output: its caller reads the rows */
     const DxMat *output = m->output.data ? find_mat(d, m->output.data) : NULL;
     ok = ok && (output || m->bidir);
+    int n_moe = 0;
     for (int l = 0; l < m->n_layer && ok; l++) {
         const Layer *L = &m->layers[l];
-        if (L->is_moe) ok = 0;
+        if (L->is_moe) n_moe++;
         else if (L->w_gate.rows > F) F = L->w_gate.rows;
     }
+    /* routed experts: those of LFM2-MoE (no shared expert, the router on the CPU) */
+    const int Fe = n_moe ? m->ff_exp : 0;
+    if (n_moe && (strcmp(m->arch, "lfm2moe") || m->n_expert_used > DX_MOE_MAX || Fe % QK_K)) ok = 0;
     if (!ok || F % QK_K) {
         snprintf(info, (size_t)infolen, "this model needs the CPU for part of each token");
         return 0;
@@ -891,6 +901,8 @@ int dx_dense_init(Dx *d, const Model *m, int n_ctx, int n_batch, char *info, int
     t->n_attn = m->n_attn;
     t->n_conv = m->n_conv;
     t->output = output;
+    t->n_moe = n_moe;
+    t->Fe = Fe;
     t->layers = (DxLayer *)calloc((size_t)m->n_layer, sizeof(DxLayer));
     d->dense = t;
 
@@ -918,10 +930,13 @@ int dx_dense_init(Dx *d, const Model *m, int n_ctx, int n_batch, char *info, int
             X->out_proj = find_mat(d, L->out_proj.data);
             ok = ok && X->in_proj && X->out_proj;
         }
-        X->w_gate = find_mat(d, L->w_gate.data);
-        X->w_up = find_mat(d, L->w_up.data);
-        X->w_down = find_mat(d, L->w_down.data);
-        ok = ok && X->w_gate && X->w_up && X->w_down && L->attn_norm && L->ffn_norm;
+        if (!L->is_moe) {
+            X->w_gate = find_mat(d, L->w_gate.data);
+            X->w_up = find_mat(d, L->w_up.data);
+            X->w_down = find_mat(d, L->w_down.data);
+            ok = ok && X->w_gate && X->w_up && X->w_down;
+        }
+        ok = ok && L->attn_norm && L->ffn_norm;
     }
     t->final_norm = add_vec(&sw, &len, &cap, m->final_norm, (size_t)D);
     if (!ok || !m->final_norm) {
@@ -939,9 +954,11 @@ int dx_dense_init(Dx *d, const Model *m, int n_ctx, int n_batch, char *info, int
     t->o_hq = carve(&top, B * (D / QK_K) * Q8_BYTES);
     t->o_big = carve(&top, B * big * 4);
     t->o_gate = carve(&top, B * t->nh * 4);
-    t->o_fg = carve(&top, B * F * 4);
-    t->o_fu = carve(&top, B * F * 4);
-    t->o_fq = carve(&top, B * (F / QK_K) * Q8_BYTES);
+    const size_t K = n_moe ? (size_t)m->n_expert_used : 0, ff = B * F > K * Fe ? B * F : K * Fe;   /* a MoE layer: one row per expert */
+    t->o_fg = carve(&top, ff * 4);
+    t->o_fu = carve(&top, ff * 4);
+    t->o_fq = carve(&top, ff / QK_K * Q8_BYTES);
+    t->o_eo = carve(&top, K * D * 4);
     t->o_sc = carve(&top, (size_t)t->nh * (size_t)n_ctx * 4);
     t->o_logits = carve(&top, (size_t)m->n_vocab * 4);
     t->kv_half = (size_t)t->n_attn * (size_t)n_ctx * (size_t)t->kvd * 2;
@@ -950,7 +967,8 @@ int dx_dense_init(Dx *d, const Model *m, int n_ctx, int n_batch, char *info, int
     t->kv = buffer(d, D3D12_HEAP_TYPE_DEFAULT, t->kv_half ? 2 * t->kv_half : 256, D3D12_RESOURCE_STATE_COMMON, 1);
     t->cs = buffer(d, D3D12_HEAP_TYPE_DEFAULT, cs_bytes ? cs_bytes : 256, D3D12_RESOURCE_STATE_COMMON, 1);
     t->sw = buffer(d, D3D12_HEAP_TYPE_DEFAULT, len * 4, D3D12_RESOURCE_STATE_COMMON, 0);
-    ok = t->scratch && t->kv && t->cs && t->sw && buf_reserve(d, &t->in, D3D12_HEAP_TYPE_UPLOAD, B * (size_t)(D + 2 * hd) * 4) &&
+    t->y_off = B * (size_t)(D + 2 * hd) * 4;
+    ok = t->scratch && t->kv && t->cs && t->sw && buf_reserve(d, &t->in, D3D12_HEAP_TYPE_UPLOAD, t->y_off + (size_t)D * 4) &&
          buf_reserve(d, &t->lrb, D3D12_HEAP_TYPE_READBACK,
                      ((size_t)m->n_vocab + D > B * D ? (size_t)m->n_vocab + D : B * D) * 4) &&
          buf_reserve(d, &d->up, D3D12_HEAP_TYPE_UPLOAD, len * 4);
@@ -969,9 +987,15 @@ int dx_dense_init(Dx *d, const Model *m, int n_ctx, int n_batch, char *info, int
     t->kva = ID3D12Resource_GetGPUVirtualAddress(t->kv);
     t->cva = ID3D12Resource_GetGPUVirtualAddress(t->cs);
     t->wva = ID3D12Resource_GetGPUVirtualAddress(t->sw);
-    snprintf(info, (size_t)infolen, "whole forward pass on the GPU, %.0f MB of KV cache, %.0f MB of activations",
-             2.0 * t->kv_half / 1048576.0, top / 1048576.0);
+    snprintf(info, (size_t)infolen, "whole forward pass on the GPU%s, %.0f MB of KV cache, %.0f MB of activations",
+             n_moe ? " (single tokens; the CPU picks the experts)" : "", 2.0 * t->kv_half / 1048576.0, top / 1048576.0);
     return 1;
+}
+
+void dx_dense_set_moe(Dx *d, DxMoeFn fn, void *arg) {
+    if (!d || !d->dense) return;
+    d->dense->moe = fn;
+    d->dense->moe_arg = arg;
 }
 
 static void uav_barrier(Dx *d) {
@@ -1026,10 +1050,53 @@ static void tok_resid(Dx *d, UINT mode, UINT post, UINT norm, int n) {
     tok_run(d, T_RESID, c, 1, (UINT)n);
 }
 
+/* The routed experts of MoE layer l for a single token: the pass so far runs, fn picks the experts
+ * from the residual row and computes those the GPU does not hold (their sum y, added here), the
+ * GPU the others, all into out. 0 if the GPU failed. */
+static int moe_step(Dx *d, int l) {
+    DxDense *t = d->dense;
+    const int D = t->D, Fe = t->Fe, nbf = Fe / QK_K;
+    ID3D12GraphicsCommandList *cl = d->cl;
+    barrier(d, t->scratch, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    ID3D12GraphicsCommandList_CopyBufferRegion(cl, t->lrb.res, 0, t->scratch, t->o_x, (UINT64)D * 4);
+    if (!submit(d)) return 0;
+    int ids[DX_MOE_MAX];
+    float w[DX_MOE_MAX];
+    const int ng = t->moe(t->moe_arg, l, (const float *)t->lrb.map, ids, w, (float *)(t->in.map + t->y_off));
+    const DxExperts *p = d->xp;
+    if (d->broken || ng < 0 || ng > DX_MOE_MAX || (ng && !p)) return 0;
+    DxMat x[DX_MOE_MAX][3];
+    for (int i = 0; i < ng; i++) {
+        const int s = p->slot_of[l * p->E + ids[i]];
+        if (s < 0) return 0;
+        for (int k = 0; k < 3; k++) {
+            x[i][k] = p->mat[l][k];
+            x[i][k].va = slot_va(p, s) + p->mat[l][k].va;
+        }
+    }
+    ID3D12GraphicsCommandList_SetComputeRootSignature(cl, d->rs);   /* fn's own work reset the list */
+    if (ng) {   /* one row per expert: gate, up, SwiGLU, down */
+        for (int i = 0; i < ng; i++) {
+            tok_mm(d, &x[i][0], t->o_hq, t->o_fg + 4 * (size_t)i * Fe, 1, Fe);
+            tok_mm(d, &x[i][1], t->o_hq, t->o_fu + 4 * (size_t)i * Fe, 1, Fe);
+        }
+        uav_barrier(d);
+        const UINT cs[16] = {(UINT)t->o_fg, (UINT)t->o_fu, (UINT)t->o_fq, (UINT)Fe};
+        tok_run(d, T_SILU, cs, (UINT)nbf, (UINT)ng);
+        for (int i = 0; i < ng; i++)
+            tok_mm(d, &x[i][2], t->o_fq + (size_t)i * nbf * Q8_BYTES, t->o_eo + 4 * (size_t)i * D, 1, D);
+        uav_barrier(d);
+    }
+    UINT c[16] = {(UINT)D, (UINT)t->o_eo, (UINT)t->o_out, (UINT)ng, (UINT)t->y_off};
+    for (int i = 0; i < ng; i++) c[8 + i] = fbits(w[i]);
+    tok_run(d, T_MOE_SUM, c, (UINT)(D / QK_K), 1);
+    return 1;
+}
+
 int dx_dense_forward(Dx *d, const float *x, int n, const float *rope_cs, const float *rope_swa, int pos0, float *logits,
                      float *x_last) {
     DxDense *t = d ? d->dense : NULL;
-    if (!t || d->broken || n < 1 || n > t->B || pos0 + n > t->n_ctx) return 0;
+    if (!t || d->broken || n < 1 || n > t->B || pos0 + n > t->n_ctx || (t->n_moe && (n != 1 || !t->moe))) return 0;
     const Model *m = t->m;
     const int D = t->D, hd = t->hd, kvd = t->kvd, qkvw = D + 2 * kvd;
     const UINT nb = (UINT)(D / QK_K), un = (UINT)n;
@@ -1088,14 +1155,22 @@ int dx_dense_forward(Dx *d, const float *x, int n, const float *rope_cs, const f
         }
         uav_barrier(d);
         tok_resid(d, 1, X->post_op, X->ffn_norm, n);
-        const int F = X->w_gate->rows;
-        tok_mm(d, X->w_gate, t->o_hq, t->o_fg, n, F);
-        tok_mm(d, X->w_up, t->o_hq, t->o_fu, n, F);
-        uav_barrier(d);
-        const UINT cs[16] = {(UINT)t->o_fg, (UINT)t->o_fu, (UINT)t->o_fq, (UINT)F};
-        tok_run(d, T_SILU, cs, (UINT)(F / QK_K), un);
-        tok_mm(d, X->w_down, t->o_fq, t->o_out, n, D);
-        uav_barrier(d);
+        if (L->is_moe) {
+            if (!moe_step(d, l)) {
+                d->broken = 1;
+                fprintf(stderr, "Direct3D 12: the GPU stopped responding\n");
+                return 0;
+            }
+        } else {
+            const int F = X->w_gate->rows;
+            tok_mm(d, X->w_gate, t->o_hq, t->o_fg, n, F);
+            tok_mm(d, X->w_up, t->o_hq, t->o_fu, n, F);
+            uav_barrier(d);
+            const UINT cs[16] = {(UINT)t->o_fg, (UINT)t->o_fu, (UINT)t->o_fq, (UINT)F};
+            tok_run(d, T_SILU, cs, (UINT)(F / QK_K), un);
+            tok_mm(d, X->w_down, t->o_fq, t->o_out, n, D);
+            uav_barrier(d);
+        }
         tok_resid(d, 1, X->post_ffn, l + 1 < m->n_layer ? t->layers[l + 1].attn_norm : t->final_norm, n);
     }
     if (logits) {
