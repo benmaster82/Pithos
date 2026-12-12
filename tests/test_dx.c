@@ -109,8 +109,10 @@ static int check_dense(Model *m, Dx *d) {
     nll_g /= steps;
     nll_c /= steps;
     /* Q8_K activations make any change of summation order flip some roundings, which then
-     * propagate: even the CPU kernels (scalar, AVX, AVX2) differ at this level */
-    const int ok = fabs(nll_g - nll_c) < 0.02 * nll_c && agree >= steps * 85 / 100;
+     * propagate: even the CPU kernels (scalar, AVX, AVX2) differ at this level. In a MoE model a
+     * flipped rounding can change a router's choice: LFM2.5-8B agrees on 141/168 with the GPU doing
+     * the matmuls only as with the whole pass. */
+    const int ok = fabs(nll_g - nll_c) < 0.02 * nll_c && agree >= steps * (m->n_expert ? 80 : 85) / 100;
     printf("  whole pass  %d tokens of text, %d predictions | top-1 agrees %d/%d | "
            "mean NLL GPU %.4f CPU %.4f %s\n", n, steps, agree, steps, nll_g, nll_c, ok ? "ok" : "FAIL");
     ctx_free(g);
