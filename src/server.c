@@ -2225,10 +2225,24 @@ static int parse_params(Gen *g, const Json *body, char *err, int errlen) {
     return 1;
 }
 
-/* Reasoning for this request: "thinking_budget" (tokens, 0 = off), then
+/* LFM2.5 with its reasoning off (an empty <think></think>) loses the thread on very short messages:
+ * "Hi" got answers to questions nobody asked (a polygon's angles, the divisors of 2020) in about
+ * half of the tries on LFM2.5-8B, at any temperature but 0. Off gives it this many tokens of
+ * reasoning instead, enough for a greeting or a simple request. */
+#define LFM2_MIN_THINK 128
+
+static int request_think_asked(const Json *body);
+
+/* Reasoning for this request (see request_think_asked) */
+static int request_think(const Json *body) {
+    const int budget = request_think_asked(body);
+    return budget == THINK_OFF && chat_family(S.m) == CHAT_LFM2 ? LFM2_MIN_THINK : budget;
+}
+
+/* What the request asks for: "thinking_budget" (tokens, 0 = off), then
  * chat_template_kwargs.enable_thinking=false, then "reasoning_effort" or "reasoning":{"effort"},
  * else the server default. */
-static int request_think(const Json *body) {
+static int request_think_asked(const Json *body) {
     const Json *v = json_get(body, "thinking_budget");
     if (v && v->t == J_NUM) return v->num > 0 ? (int)v->num : THINK_OFF;
     const Json *kw = json_get(json_get(body, "chat_template_kwargs"), "enable_thinking");
