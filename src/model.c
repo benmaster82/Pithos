@@ -1218,8 +1218,7 @@ int ctx_set_dx(Context *c, struct Dx *d, char *info, int infolen) {
     info[0] = 0;
     c->dx_dense = d && !c->gpu_dense && !(dense && dense[0] == '0') &&
                   dx_dense_init(d, c->m, c->n_ctx, c->n_batch, info, infolen);
-    /* =0: prompts as before (matmuls only), as always for MoE models */
-    c->dx_chunks = c->dx_dense && !c->m->n_expert && !(chunks && chunks[0] == '0');
+    c->dx_chunks = c->dx_dense && !(chunks && chunks[0] == '0');   /* =0: prompts as before (matmuls only) */
     c->kv_gpu_n = 0;
     c->conv_gpu_ok = 0;
     return c->dx_dense;
@@ -2370,9 +2369,12 @@ static void moe_ffn(Context *c, const Layer *L, int layer, int n) {
      * with the CPU computing the others (Vulkan: up to VK_MOE_MAX of them, prompt chunks have more) */
     int ng = 0;
     const int vk = !c->gpu && c->vk_exp && vk_moe_ready(c->vk, n * K < VK_MOE_MAX ? n * K : VK_MOE_MAX);
-    if (c->dx_pick) {   /* one token: its experts in memory first, those that landed in GPU slots stay for the pass */
-        experts_need(c, layer, c->sel, K);
-        for (int i = 0; i < K; i++) {
+    if (c->dx_pick) {   /* the experts of the n tokens in memory first, those that landed in GPU slots stay for the pass */
+        int es[MAX_EXPERT], ne = 0, used[MAX_EXPERT] = {0};
+        for (int i = 0; i < n * K; i++)
+            if (!used[c->sel[i]]++) es[ne++] = c->sel[i];
+        experts_need(c, layer, es, ne);
+        for (int i = 0; i < n * K; i++) {
             c->on_gpu[i] = m->xc->slot[layer * E + c->sel[i]] >= 0;
             if (c->on_gpu[i]) c->tok_a[i] = -1 - ng++;
         }
@@ -2553,27 +2555,38 @@ void ctx_set_embeds(Context *c, const float *rows, int n) {
     c->n_ext = rows ? n : 0;
 }
 
-/* LFM2-MoE on the Direct3D 12 GPU (dx_dense_set_moe): the routed experts of one layer for the token
- * whose residual row is x; those in GPU slots go back to the pass, the CPU computes the others into y */
-static int dx_moe(void *arg, int layer, const float *x, int *ids, float *w, float *y) {
+/* LFM2-MoE on the Direct3D 12 GPU (dx_dense_set_moe): the routed experts of one layer for the n
+ * tokens whose residual rows are x; those in GPU slots go back to the pass, the CPU computes the others */
+static int dx_moe(void *arg, int layer, const float *x, int n, DxMoeOut *o) {
     Context *c = (Context *)arg;
     const Model *m = c->m;
     const Layer *L = &m->layers[layer];
-    rmsnorm(c->h, x, L->ffn_norm, m->dim, m->eps);
+    const int D = m->dim, K = m->n_expert_used, E = m->n_expert, nbd = D / QK_K;
+    for (int t = 0; t < n; t++) rmsnorm(c->h + (size_t)t * D, x + (size_t)t * D, L->ffn_norm, D, m->eps);
     c->dx_pick = m->xc && m->xc->dx;
-    moe_ffn(c, L, layer, 1);
-    int ng = 0;
-    for (int k = 0; c->dx_pick && k < m->n_expert_used; k++)
-        if (c->on_gpu[k]) {
-            ids[ng] = c->sel[k];
-            w[ng++] = c->selw[k];
+    moe_ffn(c, L, layer, n);
+    /* the GPU's assignments grouped by expert, with their Q8_K input rows (moe_ffn quantized hq) */
+    int rows = 0;
+    for (int i = 0; i < n * K; i++) o->row[i] = -1;
+    for (int e = 0; c->dx_pick && e < E; e++) {
+        const int r0 = rows;
+        for (int i = 0; i < n * K; i++) {
+            if (!c->on_gpu[i] || c->sel[i] != e) continue;
+            memcpy(o->xq + (size_t)rows * nbd * sizeof(block_q8_K), c->hq + (size_t)(i / K) * nbd, sizeof(block_q8_K) * nbd);
+            o->row[i] = rows++;
+            o->w[i] = c->selw[i];
         }
+        if (rows > r0) {
+            o->e[o->ne] = e;
+            o->cnt[o->ne++] = rows - r0;
+        }
+    }
     c->dx_pick = 0;
-    memcpy(y, c->out, sizeof(float) * (size_t)m->dim);
-    return ng;
+    memcpy(o->y, c->out, sizeof(float) * (size_t)n * D);
+    return 1;
 }
 
-/* a token or a prompt chunk entirely on the Direct3D 12 GPU (MoE models: single tokens, dx_moe) */
+/* a token or a prompt chunk entirely on the Direct3D 12 GPU (MoE models: the experts through dx_moe) */
 static void forward_dx(Context *c, const int *tokens, int n, float *logits) {
     const Model *m = c->m;
     const int D = m->dim, hd = m->head_dim, pos0 = c->pos;

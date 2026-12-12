@@ -827,8 +827,9 @@ typedef struct DxDense {
     DxBuf in, lrb;                  /* the tokens' input (upload), logits (readback) */
     size_t kv_half;                 /* bytes of the key half of kv */
     size_t o_x, o_out, o_tmp, o_hq, o_big, o_gate, o_fg, o_fu, o_fq, o_sc, o_logits;
-    int n_moe, Fe;                  /* MoE layers, the experts' FFN size */
-    size_t o_eo, y_off;             /* the GPU's expert rows; the CPU's sum of the others (in `in`) */
+    int n_moe, Fe, K;               /* MoE layers, the experts' FFN size, experts per token */
+    size_t o_xg, o_eo;              /* the GPU's experts: their input rows, their output rows */
+    size_t y_off, map_off, xq_off;  /* in `in`: the CPU's sums, rows and weights of the assignments, input rows */
     DxMoeFn moe;
     void *moe_arg;
 } DxDense;
@@ -882,7 +883,8 @@ int dx_dense_init(Dx *d, const Model *m, int n_ctx, int n_batch, char *info, int
     }
     /* routed experts: those of LFM2-MoE (no shared expert, the router on the CPU) */
     const int Fe = n_moe ? m->ff_exp : 0;
-    if (n_moe && (strcmp(m->arch, "lfm2moe") || m->n_expert_used > DX_MOE_MAX || Fe % QK_K)) ok = 0;
+    if (n_moe && (strcmp(m->arch, "lfm2moe") || m->n_expert_used > DX_MOE_MAX || m->n_expert > DX_MOE_EXPERTS || Fe % QK_K))
+        ok = 0;
     if (!ok || F % QK_K) {
         snprintf(info, (size_t)infolen, "this model needs the CPU for part of each token");
         return 0;
@@ -903,6 +905,7 @@ int dx_dense_init(Dx *d, const Model *m, int n_ctx, int n_batch, char *info, int
     t->output = output;
     t->n_moe = n_moe;
     t->Fe = Fe;
+    t->K = n_moe ? m->n_expert_used : 0;
     t->layers = (DxLayer *)calloc((size_t)m->n_layer, sizeof(DxLayer));
     d->dense = t;
 
@@ -954,11 +957,12 @@ int dx_dense_init(Dx *d, const Model *m, int n_ctx, int n_batch, char *info, int
     t->o_hq = carve(&top, B * (D / QK_K) * Q8_BYTES);
     t->o_big = carve(&top, B * big * 4);
     t->o_gate = carve(&top, B * t->nh * 4);
-    const size_t K = n_moe ? (size_t)m->n_expert_used : 0, ff = B * F > K * Fe ? B * F : K * Fe;   /* a MoE layer: one row per expert */
+    const size_t BK = B * (size_t)t->K, ff = B * F > BK * Fe ? B * F : BK * Fe;   /* a MoE layer: one row per assignment */
     t->o_fg = carve(&top, ff * 4);
     t->o_fu = carve(&top, ff * 4);
     t->o_fq = carve(&top, ff / QK_K * Q8_BYTES);
-    t->o_eo = carve(&top, K * D * 4);
+    t->o_xg = carve(&top, BK * (D / QK_K) * Q8_BYTES);
+    t->o_eo = carve(&top, BK * D * 4);
     t->o_sc = carve(&top, (size_t)t->nh * (size_t)n_ctx * 4);
     t->o_logits = carve(&top, (size_t)m->n_vocab * 4);
     t->kv_half = (size_t)t->n_attn * (size_t)n_ctx * (size_t)t->kvd * 2;
@@ -968,7 +972,10 @@ int dx_dense_init(Dx *d, const Model *m, int n_ctx, int n_batch, char *info, int
     t->cs = buffer(d, D3D12_HEAP_TYPE_DEFAULT, cs_bytes ? cs_bytes : 256, D3D12_RESOURCE_STATE_COMMON, 1);
     t->sw = buffer(d, D3D12_HEAP_TYPE_DEFAULT, len * 4, D3D12_RESOURCE_STATE_COMMON, 0);
     t->y_off = B * (size_t)(D + 2 * hd) * 4;
-    ok = t->scratch && t->kv && t->cs && t->sw && buf_reserve(d, &t->in, D3D12_HEAP_TYPE_UPLOAD, t->y_off + (size_t)D * 4) &&
+    t->map_off = t->y_off + B * (size_t)D * 4;
+    t->xq_off = t->map_off + BK * 8;
+    ok = t->scratch && t->kv && t->cs && t->sw &&
+         buf_reserve(d, &t->in, D3D12_HEAP_TYPE_UPLOAD, t->xq_off + BK * (D / QK_K) * Q8_BYTES) &&
          buf_reserve(d, &t->lrb, D3D12_HEAP_TYPE_READBACK,
                      ((size_t)m->n_vocab + D > B * D ? (size_t)m->n_vocab + D : B * D) * 4) &&
          buf_reserve(d, &d->up, D3D12_HEAP_TYPE_UPLOAD, len * 4);
@@ -988,7 +995,7 @@ int dx_dense_init(Dx *d, const Model *m, int n_ctx, int n_batch, char *info, int
     t->cva = ID3D12Resource_GetGPUVirtualAddress(t->cs);
     t->wva = ID3D12Resource_GetGPUVirtualAddress(t->sw);
     snprintf(info, (size_t)infolen, "whole forward pass on the GPU%s, %.0f MB of KV cache, %.0f MB of activations",
-             n_moe ? " (single tokens; the CPU picks the experts)" : "", 2.0 * t->kv_half / 1048576.0, top / 1048576.0);
+             n_moe ? " (the CPU picks the experts)" : "", 2.0 * t->kv_half / 1048576.0, top / 1048576.0);
     return 1;
 }
 
@@ -1050,53 +1057,63 @@ static void tok_resid(Dx *d, UINT mode, UINT post, UINT norm, int n) {
     tok_run(d, T_RESID, c, 1, (UINT)n);
 }
 
-/* The routed experts of MoE layer l for a single token: the pass so far runs, fn picks the experts
- * from the residual row and computes those the GPU does not hold (their sum y, added here), the
- * GPU the others, all into out. 0 if the GPU failed. */
-static int moe_step(Dx *d, int l) {
+/* The routed experts of MoE layer l for n tokens: the pass so far runs, fn routes the tokens from
+ * their residual rows and computes the experts the GPU does not hold (their sums y, added here),
+ * the GPU the others, all into out. 0 if the GPU failed. */
+static int moe_step(Dx *d, int l, int n) {
     DxDense *t = d->dense;
-    const int D = t->D, Fe = t->Fe, nbf = Fe / QK_K;
+    const int D = t->D, Fe = t->Fe, nbd = D / QK_K, nbf = Fe / QK_K;
+    const size_t w_off = t->map_off + (size_t)t->B * t->K * 4;
     ID3D12GraphicsCommandList *cl = d->cl;
     barrier(d, t->scratch, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    ID3D12GraphicsCommandList_CopyBufferRegion(cl, t->lrb.res, 0, t->scratch, t->o_x, (UINT64)D * 4);
+    ID3D12GraphicsCommandList_CopyBufferRegion(cl, t->lrb.res, 0, t->scratch, t->o_x, (UINT64)n * D * 4);
     if (!submit(d)) return 0;
-    int ids[DX_MOE_MAX];
-    float w[DX_MOE_MAX];
-    const int ng = t->moe(t->moe_arg, l, (const float *)t->lrb.map, ids, w, (float *)(t->in.map + t->y_off));
+    DxMoeOut o;
+    memset(&o, 0, sizeof(o));
+    o.y = (float *)(t->in.map + t->y_off);
+    o.row = (int *)(t->in.map + t->map_off);
+    o.w = (float *)(t->in.map + w_off);
+    o.xq = t->in.map + t->xq_off;
+    if (!t->moe(t->moe_arg, l, (const float *)t->lrb.map, n, &o) || d->broken) return 0;
     const DxExperts *p = d->xp;
-    if (d->broken || ng < 0 || ng > DX_MOE_MAX || (ng && !p)) return 0;
-    DxMat x[DX_MOE_MAX][3];
-    for (int i = 0; i < ng; i++) {
-        const int s = p->slot_of[l * p->E + ids[i]];
+    DxMat x[DX_MOE_EXPERTS][3];
+    int rows = 0;
+    for (int i = 0; i < o.ne; i++) {
+        const int s = p ? p->slot_of[l * p->E + o.e[i]] : -1;
         if (s < 0) return 0;
         for (int k = 0; k < 3; k++) {
             x[i][k] = p->mat[l][k];
             x[i][k].va = slot_va(p, s) + p->mat[l][k].va;
         }
+        rows += o.cnt[i];
+    }
+    const size_t qrow = (size_t)nbd * Q8_BYTES, frow = (size_t)nbf * Q8_BYTES;
+    if (rows) {   /* the experts' input rows into the scratch buffer */
+        ID3D12GraphicsCommandList_CopyBufferRegion(cl, t->scratch, t->o_xg, t->in.res, t->xq_off, (UINT64)rows * qrow);
+        barrier(d, t->scratch, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     }
     ID3D12GraphicsCommandList_SetComputeRootSignature(cl, d->rs);   /* fn's own work reset the list */
-    if (ng) {   /* one row per expert: gate, up, SwiGLU, down */
-        for (int i = 0; i < ng; i++) {
-            tok_mm(d, &x[i][0], t->o_hq, t->o_fg + 4 * (size_t)i * Fe, 1, Fe);
-            tok_mm(d, &x[i][1], t->o_hq, t->o_fu + 4 * (size_t)i * Fe, 1, Fe);
+    if (rows) {   /* gate, up, SwiGLU, down: one row per assignment */
+        for (int i = 0, r = 0; i < o.ne; r += o.cnt[i++]) {
+            tok_mm(d, &x[i][0], t->o_xg + (size_t)r * qrow, t->o_fg + 4 * (size_t)r * Fe, o.cnt[i], Fe);
+            tok_mm(d, &x[i][1], t->o_xg + (size_t)r * qrow, t->o_fu + 4 * (size_t)r * Fe, o.cnt[i], Fe);
         }
         uav_barrier(d);
         const UINT cs[16] = {(UINT)t->o_fg, (UINT)t->o_fu, (UINT)t->o_fq, (UINT)Fe};
-        tok_run(d, T_SILU, cs, (UINT)nbf, (UINT)ng);
-        for (int i = 0; i < ng; i++)
-            tok_mm(d, &x[i][2], t->o_fq + (size_t)i * nbf * Q8_BYTES, t->o_eo + 4 * (size_t)i * D, 1, D);
+        tok_run(d, T_SILU, cs, (UINT)nbf, (UINT)rows);
+        for (int i = 0, r = 0; i < o.ne; r += o.cnt[i++])
+            tok_mm(d, &x[i][2], t->o_fq + (size_t)r * frow, t->o_eo + 4 * (size_t)r * D, o.cnt[i], D);
         uav_barrier(d);
     }
-    UINT c[16] = {(UINT)D, (UINT)t->o_eo, (UINT)t->o_out, (UINT)ng, (UINT)t->y_off};
-    for (int i = 0; i < ng; i++) c[8 + i] = fbits(w[i]);
-    tok_run(d, T_MOE_SUM, c, (UINT)(D / QK_K), 1);
+    const UINT c[16] = {(UINT)D, (UINT)t->o_eo, (UINT)t->o_out, (UINT)t->K, (UINT)t->y_off, (UINT)t->map_off, (UINT)w_off};
+    tok_run(d, T_MOE_SUM, c, (UINT)nbd, (UINT)n);
     return 1;
 }
 
 int dx_dense_forward(Dx *d, const float *x, int n, const float *rope_cs, const float *rope_swa, int pos0, float *logits,
                      float *x_last) {
     DxDense *t = d ? d->dense : NULL;
-    if (!t || d->broken || n < 1 || n > t->B || pos0 + n > t->n_ctx || (t->n_moe && (n != 1 || !t->moe))) return 0;
+    if (!t || d->broken || n < 1 || n > t->B || pos0 + n > t->n_ctx || (t->n_moe && !t->moe)) return 0;
     const Model *m = t->m;
     const int D = t->D, hd = t->hd, kvd = t->kvd, qkvw = D + 2 * kvd;
     const UINT nb = (UINT)(D / QK_K), un = (UINT)n;
@@ -1156,7 +1173,7 @@ int dx_dense_forward(Dx *d, const float *x, int n, const float *rope_cs, const f
         uav_barrier(d);
         tok_resid(d, 1, X->post_op, X->ffn_norm, n);
         if (L->is_moe) {
-            if (!moe_step(d, l)) {
+            if (!moe_step(d, l, n)) {
                 d->broken = 1;
                 fprintf(stderr, "Direct3D 12: the GPU stopped responding\n");
                 return 0;

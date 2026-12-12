@@ -59,13 +59,22 @@ int  dx_dense_init(Dx *d, const Model *m, int n_ctx, int n_batch, char *info, in
  * has no output: its attention sees the whole chunk). Returns 0 if the GPU failed. */
 int  dx_dense_forward(Dx *d, const float *x, int n, const float *rope_cs, const float *rope_swa, int pos0, float *logits,
                       float *x_last);   /* as vk_dense_forward */
-/* MoE models (single tokens only: prompt chunks take the matmuls-only path): at each MoE layer the
- * pass stops after the FFN norm and fn gets the token's residual row x [dim]. fn picks the
- * experts, writes those in GPU slots (dx_expert_put) to ids and their weights to w, at most
- * DX_MOE_MAX, and returns their count; the weighted sum of the others goes to y [dim]. The GPU
- * computes the first and adds both. Set it before dx_dense_forward. */
-#define DX_MOE_MAX 8
-typedef int (*DxMoeFn)(void *arg, int layer, const float *x, int *ids, float *w, float *y);
+/* MoE models: at each MoE layer the pass stops after the FFN norm and fn gets the residual rows x
+ * [n][dim] of its n tokens. fn routes them and fills o: the experts the GPU computes (in slots,
+ * dx_expert_put), with the Q8_K input rows of their assignments grouped by expert, and for every
+ * (token, k) assignment its row there (-1: the CPU's) and weight; the weighted sum of the CPU's
+ * experts goes to y [n][dim]. The GPU computes its experts and adds both. 0 if it failed. Set it
+ * before dx_dense_forward. */
+#define DX_MOE_MAX 8          /* experts per token */
+#define DX_MOE_EXPERTS 64     /* experts per layer */
+typedef struct {
+    float *y;                 /* [n][dim] */
+    uint8_t *xq;              /* Q8_K rows, grouped by expert */
+    int *row;                 /* [n][K] */
+    float *w;                 /* [n][K] */
+    int ne, e[DX_MOE_EXPERTS], cnt[DX_MOE_EXPERTS];   /* the GPU's experts and their rows, in order */
+} DxMoeOut;
+typedef int (*DxMoeFn)(void *arg, int layer, const float *x, int n, DxMoeOut *o);
 void dx_dense_set_moe(Dx *d, DxMoeFn fn, void *arg);
 /* copy KV rows [r0, r1) / the convolution state between the host arrays and the GPU copy */
 void dx_dense_kv(Dx *d, uint16_t *kc, uint16_t *vc, int r0, int r1, int to_gpu);
