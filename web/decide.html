@@ -77,6 +77,13 @@ label.check { display: inline-flex; align-items: center; gap: 6px; font-size: 14
 /* pictures */
 .drop { border: 1.5px dashed var(--border); border-radius: 12px; padding: 14px; text-align: center; color: var(--muted); font-size: 14px; cursor: pointer; }
 .drop.over { border-color: var(--accent); background: var(--accent-soft); }
+.clips { display: grid; gap: 8px; margin-top: 10px; }
+.clip { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.clip audio { flex: 1; min-width: 0; height: 36px; }
+.clip .help { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
+.icon-btn.rec { color: var(--danger); }
+.q-voice { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.q-voice audio { flex: 1; min-width: 0; height: 32px; }
 .thumbs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .thumb { position: relative; width: 84px; height: 84px; border-radius: 10px; overflow: hidden; background: var(--surface); }
 .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -167,6 +174,16 @@ details summary { cursor: pointer; color: var(--muted); font-size: 14px; }
       <div class="thumbs" id="thumbs"></div>
       <div class="help" id="picHelp">Boxes need exactly one picture.</div>
     </div>
+    <div class="card" id="clipCard" hidden>
+      <h2>Audio</h2>
+      <div class="drop" id="clipDrop" tabindex="0">Drop audio files here (WAV, MP3…), or <u>choose files</u></div>
+      <input type="file" id="clipFile" accept="audio/*" multiple hidden>
+      <div class="actions" style="margin-top:10px">
+        <button class="btn small" type="button" id="recClip"><svg class="i" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>Record</button>
+        <span class="help" id="clipHelp">The clips come after the pictures, at the head of the state.</span>
+      </div>
+      <div class="clips" id="clips"></div>
+    </div>
     <div class="card">
       <h2>Questions <span class="help" id="qCount"></span></h2>
       <div id="questions"></div>
@@ -239,7 +256,7 @@ const pct = p => p == null ? "–" : (p * 100 >= 99.95 ? "100" : p * 100 < 0.05 
 const fmt = v => typeof v === "number" ? (Number.isInteger(v) ? String(v) : String(+v.toFixed(6))) : String(v);
 
 /* ---------- the request being written ---------- */
-let mode = "text", pictures = [], questions = [], vision = true, busy = false;
+let mode = "text", pictures = [], clips = [], questions = [], vision = true, hearing = false, busy = false;
 
 function newQuestion(type, name) {
   return { name: name || nextName(), type: type || "noul", instructions: "", yes: "", no: "", options: [{ k: "", d: "" }, { k: "", d: "" }],
@@ -267,8 +284,15 @@ function questionCard(q, i) {
   const head = h("div", { class: "q-head" },
     field(q, "name", { "aria-label": "Name", placeholder: "name", spellcheck: "false" }), sel,
     h("button", { class: "icon-btn", type: "button", title: "Remove", onclick: () => { questions.splice(i, 1); renderQuestions(); } }, svgX()));
-  const ask = field(q, "instructions", { placeholder: placeholderFor(q.type), "aria-label": "Question" });
-  return h("div", { class: "q" }, head, ask, extras(q));
+  const ask = field(q, "instructions", { placeholder: q.clip ? "What the spoken question asks (only shown here)" : placeholderFor(q.type),
+                                         "aria-label": "Question" });
+  const mic = hearing && h("button", { class: "icon-btn" + (recording === q ? " rec" : ""), type: "button",
+    title: recording === q ? "Stop recording" : "Speak the question instead", onclick: e => record(q, clip => { q.clip = clip; renderQuestions(); }) }, micIcon());
+  const said = mic ? h("div", { class: "row", style: { gridTemplateColumns: "1fr auto" } }, ask, mic) : ask;
+  const voice = q.clip && h("div", { class: "q-voice" }, h("audio", { controls: true, src: q.clip.url }),
+    h("span", { class: "help" }, "spoken, " + q.clip.secs.toFixed(1) + " s"),
+    h("button", { class: "icon-btn", type: "button", title: "Remove the spoken question", onclick: () => { delete q.clip; renderQuestions(); } }, svgX()));
+  return h("div", { class: "q" }, head, said, voice, extras(q));
 }
 
 function placeholderFor(t) {
@@ -330,15 +354,18 @@ function buildRequest(forView) {
     if (!s.trim()) throw "The JSON state is empty.";
     try { req.state = JSON.parse(s); } catch (e) { throw "The state is not valid JSON: " + e.message; }
   }
-  if (pictures.length) req.images = pictures.map(p => forView ? p.url.slice(0, 40) + "…" : p.url);
+  const short = url => forView ? url.slice(0, 40) + "…" : url;
+  if (pictures.length) req.images = pictures.map(p => short(p.url));
+  if (clips.length) req.files = clips.map(c => short(c.url));
   if (!questions.length) throw "Add a question.";
   const qs = {};
   for (const q of questions) {
     const name = q.name.trim();
     if (!name) throw "Every question needs a name.";
     if (qs[name]) throw "Two questions are named \"" + name + "\".";
-    if (!q.instructions.trim()) throw "Question \"" + name + "\" has no text.";
-    const o = { type: q.type, instructions: q.instructions.trim() };
+    if (!q.clip && !q.instructions.trim()) throw "Question \"" + name + "\" has no text.";
+    const o = { type: q.type, instructions: q.clip ? { type: "input_audio", input_audio: { data: short(q.clip.url.split(",")[1]), format: "wav" } }
+                                                   : q.instructions.trim() };
     if (q.type === "noul" && (q.yes.trim() || q.no.trim())) o.criteria = { true: q.yes.trim() || "Yes", false: q.no.trim() || "No" };
     if (q.type === "choice") {
       o.criteria = {};
@@ -383,7 +410,7 @@ function changed() {
   try { view = JSON.stringify(buildRequest(true), null, 2); }
   catch (e) { view = String(e); if (mode === "json" && String(e).startsWith("The state")) $("stateErr").textContent = e; }
   $("reqView").textContent = view;
-  store.set("pithos.decide", { mode, state: $("state").value, questions, setSize: $("setSize").value });
+  store.set("pithos.decide", { mode, state: $("state").value, questions: questions.map(({ clip, ...q }) => q), setSize: $("setSize").value });
 }
 
 /* ---------- pictures ---------- */
@@ -413,6 +440,86 @@ document.addEventListener("paste", e => {
   const fs = [...(e.clipboardData?.files || [])].filter(f => f.type.startsWith("image/"));
   if (fs.length && vision) { e.preventDefault(); addFiles(fs); }
 });
+
+/* ---------- audio: clips at the head of the state, spoken questions ---------- */
+const micIcon = () => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  s.setAttribute("class", "i"); s.setAttribute("viewBox", "0 0 24 24");
+  s.innerHTML = '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>'; return s; };
+
+/* any audio the browser decodes, as a 16 kHz mono 16-bit WAV data URL (what the model's encoder reads) */
+async function toWav(blob) {
+  const ctx = new AudioContext();
+  let a;
+  try { a = await ctx.decodeAudioData(await blob.arrayBuffer()); } finally { ctx.close(); }
+  const n = Math.max(1, Math.ceil(a.duration * 16000));
+  const off = new OfflineAudioContext(1, n, 16000), src = off.createBufferSource();
+  src.buffer = a;
+  src.connect(off.destination);
+  src.start();
+  const x = (await off.startRendering()).getChannelData(0);
+  const v = new DataView(new ArrayBuffer(44 + 2 * x.length));
+  const str = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  str(0, "RIFF"); v.setUint32(4, 36 + 2 * x.length, true); str(8, "WAVEfmt "); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 16000, true); v.setUint32(28, 32000, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, 2 * x.length, true);
+  for (let i = 0; i < x.length; i++) v.setInt16(44 + 2 * i, Math.max(-1, Math.min(1, x[i])) * 32767, true);
+  const url = await new Promise(res => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(new Blob([v], { type: "audio/wav" })); });
+  return { url, secs: a.duration };
+}
+
+/* the microphone, until the same button is pressed again: who (a question, or "state") gets the clip through done */
+let recording = null, recorder = null;
+async function record(who, done) {
+  if (recorder) { recorder.stop(); return; }
+  if (!navigator.mediaDevices || !window.isSecureContext) {
+    showError("The browser lends the microphone only to pages on http://localhost or https: open this page there, or add an audio file.");
+    return;
+  }
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch (e) { showError("No microphone: " + (e.message || e.name)); return; }
+  const parts = [];
+  recorder = new MediaRecorder(stream);
+  recorder.ondataavailable = e => parts.push(e.data);
+  recorder.onstop = async () => {
+    stream.getTracks().forEach(t => t.stop());
+    const type = recorder.mimeType;
+    recorder = recording = null;
+    paintRecording();
+    try { done(await toWav(new Blob(parts, { type }))); } catch (e) { showError("The recording could not be read: " + (e.message || e)); }
+  };
+  recording = who;
+  recorder.start();
+  paintRecording();
+}
+function paintRecording() {
+  const b = $("recClip");
+  b.classList.toggle("rec", recording === "state");
+  b.lastChild.textContent = recording === "state" ? "Stop" : "Record";
+  renderQuestions();
+}
+
+async function addClips(files) {
+  for (const f of files) {
+    try { const c = await toWav(f); clips.push(Object.assign(c, { name: f.name })); }
+    catch (e) { $("clipHelp").textContent = f.name + ": the browser cannot read this audio."; }
+  }
+  renderClips();
+}
+function renderClips() {
+  $("clips").replaceChildren(...clips.map((c, i) => h("div", { class: "clip" }, h("audio", { controls: true, src: c.url }),
+    h("span", { class: "help", title: c.name }, c.name + ", " + c.secs.toFixed(1) + " s"),
+    h("button", { class: "icon-btn", type: "button", title: "Remove", onclick: () => { clips.splice(i, 1); renderClips(); } }, svgX()))));
+  changed();
+}
+const clipDrop = $("clipDrop");
+clipDrop.onclick = () => $("clipFile").click();
+clipDrop.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("clipFile").click(); } };
+$("clipFile").onchange = e => { addClips([...e.target.files]); e.target.value = ""; };
+clipDrop.ondragover = e => { e.preventDefault(); clipDrop.classList.add("over"); };
+clipDrop.ondragleave = () => clipDrop.classList.remove("over");
+clipDrop.ondrop = e => { e.preventDefault(); clipDrop.classList.remove("over"); addClips([...e.dataTransfer.files]); };
+$("recClip").onclick = () => record("state", c => { clips.push(Object.assign(c, { name: "recording " + (clips.length + 1) })); renderClips(); });
 
 /* ---------- asking ---------- */
 async function ask() {
@@ -463,7 +570,7 @@ function showAnswers(req, answers) {
     const card = h("div", { class: "ans" },
       h("div", { class: "ans-head" }, h("span", { class: "ans-name" }, h("span", { class: "dot", style: { background: color } }), name),
         h("span", { class: "ans-type" }, q.range ? "estimate" : q.multiple ? "choice, several" : q.type)),
-      h("div", { class: "ans-q" }, q.instructions));
+      h("div", { class: "ans-q" }, typeof q.instructions === "string" ? q.instructions : "(spoken question)"));
     if (!a) { card.append(h("div", { class: "verdict none" }, "No answer")); list.append(card); return; }
     switch (a.type) {
     case "noul": {
@@ -667,6 +774,9 @@ $("copyCurl").onclick = () => {
       n.hidden = false;
     }
     vision = !!(p.modalities && p.modalities.vision);
+    hearing = !!(p.decision && p.modalities && p.modalities.audio);
+    $("clipCard").hidden = !hearing;
+    if (hearing) renderQuestions();
     if (p.decision && !vision) {
       $("drop").replaceChildren("Pictures need the vision projector mmproj-d1-2B-F16.gguf next to the model.");
       $("drop").onclick = null;

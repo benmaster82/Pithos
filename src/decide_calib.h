@@ -1,7 +1,7 @@
 /* decide_calib.h - d1-2B's calibration tables (calibration.json of LiquidAI/d1-2B): monotone maps from
  * a typed answer's raw probability to the share observed on held-out rows, (raw, calibrated) knots,
- * linear between them and flat past the ends (calibration.py through). Generated; the GGUF does not
- * carry them. */
+ * linear between them and flat past the ends (calibration.py through). Generated; d1-2B's GGUF does not
+ * carry them (d1-Omni-2B's does: decide.c load_calib). */
 #ifndef PITHOS_DECIDE_CALIB_H
 #define PITHOS_DECIDE_CALIB_H
 

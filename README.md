@@ -40,7 +40,7 @@
 | **Runs a 13.5 GB model on 16 GB of RAM** | experts stream from disk, the hot ones live in a 4 GB GPU |
 | **Agents included** | Pandora in the browser, and a terminal agent that runs commands, fixes code and checks its own work |
 | **Hears and speaks** | with LFM3-Audio-2B: transcription and translation in 18 languages, streamed speech (WAV, PCM, MP3) and voice conversations on the `/talk` page ([speech](#lfm3-audio-2b-speech-input-and-output-experimental)) |
-| **Decides** | with d1-2B: typed answers about a text, a JSON record or a photo, each with its probability, in one pass and about a second; try them on the `/decide` page ([d1-2B](#d1-2b-decisions-experimental)) |
+| **Decides** | with d1-2B: typed answers about a text, a JSON record or a photo, each with its probability, in one pass and about a second; with d1-Omni-2B also about a recording, and to spoken questions; try them on the `/decide` page ([d1-2B](#d1-2b-decisions-experimental), [d1-Omni-2B](#d1-omni-2b-decisions-that-also-hear-experimental)) |
 | **Runs on an Xbox** | an OpenAI-compatible server for your home network, on the console's GPU: on an Xbox One S 29.5 tok/s generation with LFM3-1.7B, on an Xbox Series S (experimental) 64-90 tok/s with LFM3-Audio-2B; you talk to it through the controller's headset ([Xbox One and Series S](#xbox-one-and-series-s)) |
 
 Pithos is an inference engine written from scratch in C11 with **no dependencies**: no external
@@ -55,7 +55,8 @@ transcribes, translates, speaks and holds voice conversations. Two models of oth
 as experimental: [Qwen3.6-35B-A3B](#qwen36-35b-a3b-experimental), the largest, and
 [Inkling 2 Mini](#inkling-2-mini-experimental), a looped mixture of experts. And
 [d1-2B](#d1-2b-decisions-experimental) (experimental), Liquid AI's decision model, answers typed
-questions about a text, a JSON value or a picture in one pass, each with its probabilities.
+questions about a text, a JSON value or a picture in one pass, each with its probabilities;
+[d1-Omni-2B](#d1-omni-2b-decisions-that-also-hear-experimental) also hears recordings and spoken questions.
 
 **Pithos** is the engine and the server (in the myth, the *pithos* is Pandora's jar: it holds the
 model). **Pandora** is the agent in the web interface.
@@ -602,6 +603,58 @@ results as Liquid's `parsing.py` on 52,000 test cases.
 |---|---:|---|
 | `d1-2B-Q4_K_M.gguf` | 1,099,629,888 | `adca5789ad30ae6027e8e936749bb9f19673097492ab26fa1c5b69643ca50b4b` |
 | `mmproj-d1-2B-F16.gguf` | 378,995,744 | `c54d0c0cc66c7e5b6b516204cab556e41d1da9e9cd970245a57d7b509af68ab3` |
+
+### d1-Omni-2B: decisions that also hear (experimental)
+[LiquidAI/d1-Omni-2B](https://huggingface.co/LiquidAI/d1-Omni-2B) is d1-2B with ears: built on
+LFM3-Omni-2B, it answers the same questions, in the same format, about a state that may also hold
+**recordings**, and a question may be **spoken** instead of written. Everything in the
+[d1-2B section](#d1-2b-decisions-experimental) applies; a recording is one more input:
+
+```json
+{"state": null,
+ "files": ["data:audio/wav;base64,..."],
+ "questions": {
+   "beeps":  {"type": "number", "instructions": "How many beeps are there?", "range": [0, 10], "step": 1},
+   "speech": {"type": "noul", "instructions": "Does someone speak in the recording?"},
+   "refund": {"type": "noul", "instructions": {"type": "input_audio", "input_audio": {"data": "<base64 WAV>", "format": "wav"}}}}}
+```
+
+- `files` holds the recordings as WAV data URLs (any sample rate, mono or stereo); they follow the
+  pictures at the head of the state. From the command line (`--decide`) they can also be file paths.
+- A spoken question has a clip as its `instructions`: an `input_audio` part as above (llama-server's
+  form), or `{"type": "audio", "path": "question.wav"}` from the command line (Liquid's form).
+- On the `/decide` page an **Audio** card takes files (WAV, MP3 and whatever else the browser
+  decodes, converted to WAV in the page) or records from the microphone, and each question has a
+  microphone button to speak it. The browser lends the microphone only to pages on `localhost` or
+  https.
+
+```
+build/pithos -m models/d1-Omni-2B-Q8_0.gguf --decide request.json
+build/pithos -m models/d1-Omni-2B-Q8_0.gguf --server     # POST /v1/systemone, and the /decide page
+```
+
+`bash build.sh --download-model=d1-omni-2b` fetches the model and its projector
+`mmproj-d1-Omni-2B-F16.gguf` (1.8 GB and 0.6 GB, license LFM1.0): one file holds both the vision
+encoder and the audio encoder. It is the Q8_0 file, as Liquid advises for numbers and boxes (the
+4-bit ones move them). Without recordings, d1-2B stays the better choice: Liquid finds it stronger on
+text and single boxes, and better calibrated.
+
+| d1-Omni-2B Q8_0 on the reference laptop | Vulkan (default here) | CPU only (`--gpu off`) |
+|---|---:|---:|
+| 6 questions over a text (288 tokens) | 0.9–1.0 s | 4.6–5.6 s |
+| an 11-second recording and 3 questions | 1.2 s | 5.1–5.2 s |
+| 3 questions, 2 of them spoken, over a text | 0.8 s | 3.7 s |
+
+Validated against Liquid's own Python code (bf16) on a text, beeps, a speech, a spoken complaint,
+spoken questions and a picture: the same tokens for every request (so the same
+number of audio tokens and the same markup), the same answers to every question (choices, texts and
+their spans, numbers, boxes), probabilities within 0.01. The model's calibration tables are read
+from its GGUF file. Videos are not read yet (send their frames as pictures).
+
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| `d1-Omni-2B-Q8_0.gguf` | 1,846,242,656 | `a8c0c2ecddd5276b3301c1065f0a65b6146ac237864e6efdf778d70815160d53` |
+| `mmproj-d1-Omni-2B-F16.gguf` | 609,957,216 | `ffc2468cac34eef9a3753ec56aab9de5b5a296b785bed778a0501539117e5967` |
 
 ## Results
 
@@ -1207,9 +1260,10 @@ dependency-free HTTP server (Winsock / POSIX sockets) with:
     `tools` / `tool_calls`, `stop`, `stream_options.include_usage` and
     `chat_template_kwargs.preserve_thinking`, the reasoning controls described below;
   - `POST /v1/completions` and `GET /v1/models`;
-  - with a decision model ([d1-2B](#d1-2b-decisions-experimental)), `POST /v1/systemone` instead of
-    the chat endpoints: named questions over a state and its pictures, llama-server's format; `GET /props`
-    says `"decision": true` (and `modalities.vision` when the vision projector is loaded);
+  - with a decision model ([d1-2B](#d1-2b-decisions-experimental), [d1-Omni-2B](#d1-omni-2b-decisions-that-also-hear-experimental)),
+    `POST /v1/systemone` instead of the chat endpoints: named questions over a state, its pictures and
+    (d1-Omni) its recordings, llama-server's format; `GET /props` says `"decision": true` (and
+    `modalities.vision` and `modalities.audio` when the projector is loaded);
   - like llama-server, also `GET /health`, `GET /props`, `POST /tokenize`, `POST /apply-template`
     and the `timings` / `prompt_progress` fields (`return_progress: true`);
   - with [LFM3-Audio](#lfm3-audio-2b-speech-input-and-output-experimental) and its projector next to it, speech:
@@ -1523,7 +1577,7 @@ checkpoint and only processes the rest:
 | `-s TEXT` | system prompt |
 | `--audio FILE` | a WAV file the model hears before the prompt (LFM3-Audio); without `-p`, the audio alone is the message |
 | `--mmproj FILE` | the audio or vision projector (default: `mmproj-<model name>*.gguf` next to the model) |
-| `--decide FILE` | a decision model ([d1-2B](#d1-2b-decisions-experimental)): answer the request in FILE (JSON: `state`, `images`, `questions`) |
+| `--decide FILE` | a decision model ([d1-2B](#d1-2b-decisions-experimental), [d1-Omni-2B](#d1-omni-2b-decisions-that-also-hear-experimental)): answer the request in FILE (JSON: `state`, `images`, `files`, `questions`) |
 | `--set-size N` | decision models: questions read together after their state (default 16; 1: one a pass) |
 | `--tts TEXT`, `-o FILE` | speak TEXT into a 24 kHz WAV file (LFM3-Audio; default `speech.wav`) |
 | `--tts-voice V`, `--tts-lang L`, `--tts-temp F` | `female` (default) or `male`; the language as an ISO code (`en`, `it`, `fr`, ...); the temperature of the speech codes (default 1.0) |
@@ -1660,7 +1714,7 @@ for each of the 30 convolution layers.
 | `src/speech.c` | LFM3-Audio speech output: the depth decoder (MaskGIT), the LiquidCodec decoder, inverse STFT, WAV |
 | `src/mp3.c` | MP3 output through the system's encoder, loaded at run time (Media Foundation, libmp3lame) |
 | `src/pcache.c` | prompt reuse: recurrent-state checkpoints, sessions on disk |
-| `src/decide.c`, `src/decide_calib.h` | decision models (d1): the prompt, question packing, the answers read at their slots (option tokens, pointers into the state, box edges), d1-2B's calibration tables |
+| `src/decide.c`, `src/decide_calib.h` | decision models (d1): the prompt, question packing, the pictures' and recordings' markup, spoken questions, the answers read at their slots (option tokens, pointers into the state, box edges), d1-2B's calibration tables (d1-Omni-2B's come from its GGUF) |
 | `src/values.c` | numbers and dates written in a text, as Liquid's `parsing.py` reads them |
 | `src/image.c` | PNG and JPEG (baseline, progressive, CMYK) decoding and bicubic resizing, the same pixels as PIL and torchvision |
 | `src/vision.c` | the LFM3-VL vision encoder and projector of an mmproj file (CPU, or Vulkan with F16 kernels) |
@@ -1818,7 +1872,8 @@ for each of the 30 convolution layers.
   against `python tests/values_ref.py parsing.py CASES.json` (the same lines); `python
   tests/image_ref.py build\test_image.exe FOLDER [W H ...]`: every picture of a folder decoded and
   resized against PIL; `python tests/test_systemone.py pithos.exe d1-2B.gguf REQUEST.json...`:
-  `/v1/systemone` (which it starts) against `--decide`, and its refusals.
+  `/v1/systemone` (which it starts) against `--decide`, and its refusals; with d1-Omni-2B, the
+  requests' recordings go as data URLs and their spoken questions as `input_audio` parts.
 - `python tests/test_server.py` (with the server running): template against Jinja2, answers,
   streaming, prompt reuse across turns, tool calls, completions, stop strings, errors.
 - `python tests/versus.py [ROUNDS] [llama.cpp|llama.cpp-cuda]`: head-to-head with llama-server
@@ -1898,11 +1953,13 @@ Planned improvements, in order of priority, are in [ROADMAP.md](ROADMAP.md).
   MP3; one audio request at a time (others wait). The model's own spoken answers are English only;
   other languages go through transcription and speech synthesis. In a spoken conversation the
   model hears the last three exchanges again at each turn (their audio is not kept in the prompt
-  cache). Pictures are read by the decision model d1-2B only; the chat models take none.
-- d1-2B: pictures as PNG or JPEG (no WebP, no YCCK JPEG test file); no videos and no spoken
-  questions yet (Liquid's own code takes both); a large picture (1.6 megapixels, d1's cap) takes about
-  10 s on the reference laptop, most of it the vision encoder's attention and convolutions. The
-  calibration tables are d1-2B's own, embedded in Pithos (the GGUF file has only the temperature).
+  cache). Pictures are read by the decision models d1-2B and d1-Omni-2B only; the chat models take none.
+- d1-2B and d1-Omni-2B: pictures as PNG or JPEG (no WebP, no YCCK JPEG test file); no videos yet
+  (Liquid's own code takes them); a large picture (1.6 megapixels, d1's cap) takes about 10 s on the
+  reference laptop, most of it the vision encoder's attention and convolutions. d1-2B's calibration
+  tables are embedded in Pithos (its GGUF file has only the temperature); d1-Omni-2B's are read from
+  its GGUF file. d1-Omni-2B hears recordings as WAV only (the `/decide` page converts other formats);
+  its audio encoder runs on the CPU.
 
 ## License
 Pithos is released under the [MIT License](LICENSE). The license covers the engine's code only; the

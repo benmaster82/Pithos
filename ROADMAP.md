@@ -180,14 +180,17 @@ generates 10.0 tok/s, with a lower quality.
   2.9 times, because each extra token needs other experts, many of them on the CPU); it would pay
   where every expert fits in VRAM.
 
-## 11. d1-2B decisions (experimental)
+## 11. d1-2B and d1-Omni-2B decisions (experimental)
 Every question type of the model, text, JSON and pictures, on the CPU and on Vulkan (the vision
 encoder too, with F16 kernels), checked against Liquid's Python code and llama.cpp; the `/decide`
-page to try it in the browser.
+page to try it in the browser. d1-Omni-2B also hears recordings and spoken questions.
 
 - [ ] **Videos** (Liquid's code samples frames at 2 fps, up to 768 tokens): Pithos has no video
-  decoder; frames given as pictures would be a first step.
-- [ ] **Spoken questions** (an audio clip as the instructions).
+  decoder; frames given as pictures would be a first step. d1-Omni-2B also hears a video's
+  soundtrack between its frames.
+- [ ] **Compressed recordings** (MP3, Opus, M4A) read by the server itself: the `/decide` page
+  converts them to WAV in the browser, the API takes WAV only.
+- [ ] **d1-Omni-2B's audio encoder on the GPU**: it runs on the CPU, the rest of the pass on Vulkan.
 - [ ] **A faster vision encoder for large pictures**: at 1.6 megapixels its attention (6,400 patches)
   and convolutions take most of the 10 s; a larger attention tile and the convolutions on the GPU.
 - [ ] **Direct3D 12 and OpenCL**: Vulkan only for now.
@@ -197,6 +200,12 @@ page to try it in the browser.
   tool, which one, which language or topic, is the draft answer safe to send.
 
 ## Done
+- Branch `d1-omni`: d1-Omni-2B (experimental), the decision model that also hears: recordings in
+  the state (`files`, WAV data URLs), spoken questions (`input_audio` instructions), its calibration
+  tables read from the GGUF file, both encoders from one projector file (F16 encoder blocks
+  quantized to Q8_0 when loaded), the `/decide` page's Audio card and microphone buttons,
+  `build.sh --download-model=d1-omni-2b`. Same tokens and answers as Liquid's Python code,
+  probabilities within 0.01; d1-2B and LFM3-Audio unchanged.
 - Branch `xbox-disk-probe`: models on a USB drive plugged into the Xbox (`-m` in `pithos.args`,
   found in the `models` folder of any drive, the uploaded model used when the drive is missing;
   `deploy.py use-drive`); `--stream-experts MB`, the routed experts read from the file when needed;

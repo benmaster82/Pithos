@@ -1254,7 +1254,7 @@ static int real_main(int argc, char **argv) {
     char mp[1024];
     e.tok_audio = tok_find(tk, "<|audio|>");
     /* the server hears audio when the model's projector is next to it, or given with --mmproj */
-    const int srv_audio = a.server && e.tok_audio >= 0 && find_mmproj(a.model, a.mmproj, mp, sizeof(mp));
+    const int srv_audio = a.server && !m.decision && e.tok_audio >= 0 && find_mmproj(a.model, a.mmproj, mp, sizeof(mp));
     Speech *srv_speech = NULL;
     if (a.audio || srv_audio) {
         if (e.tok_audio < 0) { fprintf(stderr, "error: --audio needs an audio model (LFM3-Audio): this one has no <|audio|> token\n"); return 1; }
@@ -1282,6 +1282,15 @@ static int real_main(int argc, char **argv) {
         if (!vis) { fprintf(stderr, "error: %s\n", err); return 1; }
         const int on_gpu = vk ? vision_set_vk(vis, vk) : 0;
         fprintf(stderr, "pictures: on (%s)%s\n", mp, on_gpu ? ", the encoder's matrices on the GPU" : "");
+        if (m.decision == 2 && !au) {   /* d1-Omni: the same projector file holds the audio encoder */
+            uint64_t bl = 0;
+            const char *bn = gguf_get_str(&m.gguf, "general.basename", &bl);
+            char base[128] = "";
+            if (bn && bl < sizeof(base)) { memcpy(base, bn, bl); base[bl] = 0; }
+            au = audio_load(mp, pool, m.dim, base, err, sizeof(err));
+            if (!au) { fprintf(stderr, "error: %s\n", err); return 1; }
+            fprintf(stderr, "clips: on (%s)\n", mp);
+        }
     }
     if (a.tts) {
         if (e.tok_audio < 0 || !find_mmproj(a.model, a.mmproj, mp, sizeof(mp))) {
@@ -1409,7 +1418,7 @@ static int real_main(int argc, char **argv) {
         int bad;
         const double td = time_sec();
         memset(ctx_stats(ctx), 0, sizeof(Stats));
-        if (decide_json(ctx, &m, tk, vis, req, a.set_size, 1, &out, &bad, err, sizeof(err))) {
+        if (decide_json(ctx, &m, tk, vis, au, req, a.set_size, 1, &out, &bad, err, sizeof(err))) {
             printf("%.*s\n", out.n, out.s);
             if (a.stats) {
                 fprintf(stderr, "[decision: %.3f s]\n", time_sec() - td);

@@ -57,7 +57,13 @@ typedef struct {
     /* a box (1 block) or boxes: each block's P(present) and its four edges' distributions */
     int blocks;
     double *bp, *be;            /* [blocks], [blocks][4][EDGE_VALUES] */
+    const Json *voice;          /* spoken instructions (a clip), or NULL */
+    float *vemb;                /* [vn][dim] its embeddings, for the <|audio|> tokens of the suffix */
+    int vn;
 } Question;
+
+/* a spoken question's place in its text until its clip's markup replaces it (media.py SPOKEN, U+E000) */
+#define SPOKEN "\xEE\x80\x80"
 
 /* ------------------------------------------------------------------ tokens */
 
@@ -180,6 +186,12 @@ static void add_value(Buf *o, const Json *j) {
     buf_free(&b);
 }
 
+/* a question's instructions as its text writes them: their place (SPOKEN) when they are spoken */
+static void add_said(Buf *o, const Question *q, const Json *said) {
+    if (q->voice) buf_add(o, SPOKEN, -1);
+    else add_value(o, said);
+}
+
 /* str.isspace over the UTF-8 character at s[i] (its length in *len) */
 static int space_at(const char *s, int i, int n, int *len) {
     const unsigned char *p = (const unsigned char *)s + i;
@@ -213,11 +225,40 @@ static void put_num(Buf *o, double v) {   /* a float as Python writes it */
 
 /* ------------------------------------------------------------------ calibration (calibration.py) */
 
+#define N_CALIB ((int)(sizeof(CALIB_TABLES) / sizeof(CALIB_TABLES[0])))
+
+/* the model's tables: <arch>.decision.calibration.<name> of its GGUF, (raw, calibrated) pairs as F32
+ * (d1-Omni-2B), else d1-2B's (decide_calib.h) */
+static struct { const Model *m; CalibTable t[N_CALIB]; double (*own[N_CALIB])[2]; } calib;
+
+static void load_calib(const Model *m) {
+    if (calib.m == m) return;
+    for (int t = 0; t < N_CALIB; t++) {
+        free(calib.own[t]);
+        calib.own[t] = NULL;
+        calib.t[t] = CALIB_TABLES[t];
+        char key[96];
+        snprintf(key, sizeof(key), "%s.decision.calibration.%s", m->arch, CALIB_TABLES[t].name);
+        const GGUFKV *kv = gguf_find(&m->gguf, key);
+        if (!kv || kv->type != GGUF_T_ARRAY || kv->arr_type != GGUF_T_F32 || kv->arr_len < 2 || kv->arr_len % 2) continue;
+        const int n = (int)(kv->arr_len / 2);
+        calib.own[t] = (double (*)[2])malloc(sizeof(double[2]) * (size_t)n);
+        for (int i = 0; i < 2 * n; i++) {
+            float f;
+            memcpy(&f, kv->val + 4 * (size_t)i, 4);
+            calib.own[t][i / 2][i % 2] = f;
+        }
+        calib.t[t].n = n;
+        calib.t[t].knots = (const double (*)[2])calib.own[t];
+    }
+    calib.m = m;
+}
+
 static double through(const char *name, double v) {
-    for (int t = 0; t < (int)(sizeof(CALIB_TABLES) / sizeof(CALIB_TABLES[0])); t++) {
-        if (strcmp(CALIB_TABLES[t].name, name)) continue;
-        const double (*k)[2] = CALIB_TABLES[t].knots;
-        const int n = CALIB_TABLES[t].n;
+    for (int t = 0; t < N_CALIB; t++) {
+        if (strcmp(calib.t[t].name, name)) continue;
+        const double (*k)[2] = calib.t[t].knots;
+        const int n = calib.t[t].n;
         int i = 0;
         while (i < n && k[i][0] < v) i++;   /* bisect_left */
         if (i == 0) return k[0][1];
@@ -229,10 +270,10 @@ static double through(const char *name, double v) {
 
 /* the level whose observed share is share: the table read backwards (Calibration.level) */
 static double level(const char *name, double share) {
-    for (int t = 0; t < (int)(sizeof(CALIB_TABLES) / sizeof(CALIB_TABLES[0])); t++) {
-        if (strcmp(CALIB_TABLES[t].name, name)) continue;
-        const double (*k)[2] = CALIB_TABLES[t].knots;
-        const int n = CALIB_TABLES[t].n;
+    for (int t = 0; t < N_CALIB; t++) {
+        if (strcmp(calib.t[t].name, name)) continue;
+        const double (*k)[2] = calib.t[t].knots;
+        const int n = calib.t[t].n;
         int i = 0;
         while (i < n && k[i][1] < share) i++;
         if (i == 0) return k[0][0];
@@ -384,10 +425,11 @@ static int read_question(const Tokenizer *tk, Question *q, char *err, int errlen
         snprintf(err, errlen, "\"instructions\" is the question as text");
         return 0;
     }
-    if (said->t == J_OBJ) {
+    if (said->t == J_OBJ) {   /* a media item (prompt.py is_media): spoken instructions */
         const char *k = json_str(json_get(said, "type"), "");
-        if (!strcmp(k, "image") || !strcmp(k, "audio") || !strcmp(k, "video")) {
-            snprintf(err, errlen, "spoken questions are not supported yet: \"instructions\" is text");
+        if (!strcmp(k, "audio") || !strcmp(k, "input_audio")) q->voice = said;
+        else if (!strcmp(k, "image") || !strcmp(k, "video")) {
+            snprintf(err, errlen, "spoken instructions are a clip: {\"type\": \"input_audio\", \"input_audio\": {\"data\": \"...\", \"format\": \"wav\"}}");
             return 0;
         }
     }
@@ -434,7 +476,7 @@ static int read_question(const Tokenizer *tk, Question *q, char *err, int errlen
         static const char *const legend = "Each edge is a number from 0 to 999, in thousandths of the picture: top and bottom from "
                                           "its top edge, left and right from its left edge.";
         Buf b = { 0 };
-        add_value(&b, said);
+        add_said(&b, q, said);
         if (q->kind == Q_BOX)
             buf_printf(&b, "\n\nPresence is yes or no. %s Reply with yes or no at present, then one number at top, bottom, left and right.", legend);
         else
@@ -463,7 +505,7 @@ static int read_question(const Tokenizer *tk, Question *q, char *err, int errlen
     }
 
     Buf b = { 0 };   /* the question's text */
-    add_value(&b, said);
+    add_said(&b, q, said);
     if (q->kind == Q_READ) {
         q->rtype = type;
         q->cap = !strcmp(type, "text") ? 512 : 32;
@@ -653,6 +695,7 @@ static void free_question(Question *q) {
     free(q->code);
     free(q->suffix);
     free(q->p);
+    free(q->vemb);
 }
 
 /* option probabilities from the logits at an answer slot: each option's best form, over temp */
@@ -1176,8 +1219,71 @@ static int read_picture(const Json *j, int allow_paths, Image *im, char *err, in
     return image_read(j->s, im, err, errlen);
 }
 
-int decide_json(Context *c, const Model *m, const Tokenizer *tk, Vision *vis, const Json *req, int set_size, int allow_paths,
-                Buf *out, int *bad, char *err, int errlen) {
+#define CLIP_HELP "a clip is a WAV file as a data URL: \"data:audio/wav;base64,...\""
+
+/* the embeddings of a clip's samples (NULL with err: no samples, or too short); frees pcm */
+static float *clip_embed(Audio *au, float *pcm, int ns, int *nt, char *err, int errlen) {
+    float *x = pcm ? audio_embed(au, pcm, ns, nt) : NULL;
+    if (pcm && !x) snprintf(err, errlen, "the clip is too short");
+    free(pcm);
+    return x;
+}
+
+/* a WAV file's samples from base64 text (NULL with err) */
+static float *wav_b64(const char *s, int len, int *ns, char *err, int errlen) {
+    size_t n;
+    unsigned char *d = b64_decode(s, len, &n);
+    float *pcm = audio_decode_wav(d, n, ns, err, errlen);
+    free(d);
+    return pcm;
+}
+
+/* one clip of the request, as the embeddings [*nt][dim] of its <|audio|> tokens (caller frees): a data
+ * URL, {"data": base64, "format": "wav"} (an input_audio part), {"type": "input_audio", "input_audio":
+ * {...}} or {"type": "audio", "audio": data URL}, or (allow_paths) a WAV file, also as {"type":
+ * "audio", "path": file} */
+static float *read_clip(Audio *au, const Json *j, int allow_paths, int *nt, char *err, int errlen) {
+    if (j && j->t == J_OBJ) {
+        const char *type = json_str(json_get(j, "type"), "");
+        if (!strcmp(type, "input_audio")) return read_clip(au, json_get(j, "input_audio"), allow_paths, nt, err, errlen);
+        if (!strcmp(type, "audio")) {
+            const Json *v = json_get(j, "audio"), *path = json_get(j, "path");
+            if (path && path->t == J_STR && !v) {
+                if (!allow_paths) { snprintf(err, errlen, CLIP_HELP); return NULL; }
+                v = path;
+            }
+            return read_clip(au, v, allow_paths, nt, err, errlen);
+        }
+        const Json *data = json_get(j, "data");
+        const char *fmt = json_str(json_get(j, "format"), "wav");
+        if (!data || data->t != J_STR) { snprintf(err, errlen, CLIP_HELP); return NULL; }
+        if (strcmp(fmt, "wav")) { snprintf(err, errlen, "a clip's format is \"wav\", not \"%s\"", fmt); return NULL; }
+        int ns = 0;
+        float *pcm = wav_b64(data->s, data->len, &ns, err, errlen);
+        return clip_embed(au, pcm, ns, nt, err, errlen);
+    }
+    if (!j || j->t != J_STR) { snprintf(err, errlen, CLIP_HELP); return NULL; }
+    int ns = 0;
+    float *pcm = NULL;
+    if (!strncmp(j->s, "data:", 5)) {
+        const char *comma = strchr(j->s, ',');
+        if (!strncmp(j->s, "data:video", 10)) { snprintf(err, errlen, "videos are not read yet: send their frames as pictures"); return NULL; }
+        if (strncmp(j->s, "data:audio", 10) || !comma || !strstr(j->s, ";base64")) { snprintf(err, errlen, CLIP_HELP); return NULL; }
+        pcm = wav_b64(comma + 1, j->len - (int)(comma + 1 - j->s), &ns, err, errlen);
+    } else if (allow_paths) pcm = audio_read_wav(j->s, &ns, err, errlen);
+    else { snprintf(err, errlen, CLIP_HELP); return NULL; }
+    return clip_embed(au, pcm, ns, nt, err, errlen);
+}
+
+/* a clip's markup: its <|audio|> tokens between the span pair (processing_lfm3_omni.py _wrap) */
+static void add_clip_markup(Buf *o, int nt) {
+    buf_add(o, "<|vision_start|>", -1);
+    for (int k = 0; k < nt; k++) buf_add(o, "<|audio|>", -1);
+    buf_add(o, "<|vision_end|>", -1);
+}
+
+int decide_json(Context *c, const Model *m, const Tokenizer *tk, Vision *vis, Audio *au, const Json *req, int set_size,
+                int allow_paths, Buf *out, int *bad, char *err, int errlen) {
     *bad = 1;
     if (!m->decision) { snprintf(err, errlen, "this model is not a decision model (d1)"); *bad = 0; return 0; }
     const Json *qs = req ? json_get(req, "questions") : NULL, *state = req ? json_get(req, "state") : NULL;
@@ -1188,6 +1294,7 @@ int decide_json(Context *c, const Model *m, const Tokenizer *tk, Vision *vis, co
     }
     if (set_size < 1) set_size = DECIDE_SET_SIZE;
     load_specials(tk);
+    load_calib(m);
     const int nq = qs->n, D = m->dim;
     Question *q = (Question *)calloc((size_t)nq, sizeof(Question));
     int ok = 1, i = 0;
@@ -1196,6 +1303,28 @@ int decide_json(Context *c, const Model *m, const Tokenizer *tk, Vision *vis, co
         q[i].q = j;
         char e[300];
         if (!(ok = read_question(tk, &q[i], e, sizeof(e)))) snprintf(err, errlen, "question \"%s\": %s", j->key, e);
+    }
+    /* spoken questions: the clip's markup where its text would be, its embeddings for the sequence that holds it */
+    for (i = 0; ok && i < nq; i++) {
+        if (!q[i].voice) continue;
+        char e[200];
+        if (!au) {
+            snprintf(err, errlen, "question \"%s\": %s", q[i].name, m->decision == 2 ? "this model hears clips with its audio encoder: "
+                     "an mmproj-*.gguf next to the model, or --mmproj" : "this model takes no audio: d1-Omni-2B hears spoken questions");
+            ok = 0;
+            break;
+        }
+        if (!(ok = (q[i].vemb = read_clip(au, q[i].voice, allow_paths, &q[i].vn, e, sizeof(e))) != NULL)) {
+            snprintf(err, errlen, "question \"%s\": %s", q[i].name, e);
+            break;
+        }
+        const char *at = strstr(q[i].suffix, SPOKEN);
+        Buf s = { 0 };
+        buf_add(&s, q[i].suffix, (int)(at - q[i].suffix));
+        add_clip_markup(&s, q[i].vn);
+        buf_add(&s, at + strlen(SPOKEN), -1);
+        free(q[i].suffix);
+        q[i].suffix = s.s;
     }
 
     /* the pictures, which head the state: <|vision_start|>, an <|image|> a 32 x 32 block, <|vision_end|>;
@@ -1230,13 +1359,38 @@ int decide_json(Context *c, const Model *m, const Tokenizer *tk, Vision *vis, co
             buf_add(&markup, "<|vision_end|>", -1);
         }
     }
+    /* the clips, after the pictures: <|audio|> tokens 80 ms each */
+    const Json *files = req ? json_get(req, "files") : NULL;
+    if (ok && files && files->t != J_NULL) {
+        if (files->t != J_ARR) {
+            snprintf(err, errlen, "\"files\" is a list of clips as data URLs: [\"data:audio/wav;base64,...\"]");
+            ok = 0;
+        } else if (files->n && !au) {
+            snprintf(err, errlen, m->decision == 2 ? "this model hears clips with its audio encoder: an mmproj-*.gguf next to the model, or --mmproj"
+                                                   : "this model takes no audio: d1-Omni-2B hears clips");
+            ok = 0;
+        }
+        int n_clip = 0;
+        for (const Json *j = ok ? files->child : NULL; j && ok; j = j->next) {
+            char e[200];
+            int nt = 0;
+            float *x = read_clip(au, j, allow_paths, &nt, e, sizeof(e));
+            n_clip++;
+            if (!(ok = x != NULL)) { snprintf(err, errlen, "file %d: %s", n_clip, e); break; }
+            emb = (float *)realloc(emb, sizeof(float) * (size_t)(n_emb + nt) * D);
+            memcpy(emb + (size_t)n_emb * D, x, sizeof(float) * (size_t)nt * D);
+            n_emb += nt;
+            free(x);
+            add_clip_markup(&markup, nt);
+        }
+    }
     for (i = 0; ok && i < nq; i++)
         if ((q[i].kind == Q_BOX || q[i].kind == Q_BOXES) && n_img != 1) {
             snprintf(err, errlen, "question \"%s\": a box or boxes question reads exactly one picture in \"images\"; this request has %d",
                      q[i].name, n_img);
             ok = 0;
         }
-    const int img_id = tok_find(tk, "<|image|>");
+    const int img_id = tok_find(tk, "<|image|>"), aud_id = tok_find(tk, "<|audio|>");
 
     /* the prefix: everything before the first question; the state as rendered (a read's context) */
     Buf pre = { 0 }, text = { 0 };
@@ -1336,9 +1490,19 @@ int decide_json(Context *c, const Model *m, const Tokenizer *tk, Vision *vis, co
                 fprintf(stderr, "\n%s\n", q[g0 + k].suffix);
             }
         }
-        for (int t = 0, k = 0; n_emb && t < n_state; t++)   /* the pictures' tokens: their embeddings */
-            if (ids[t] == img_id && k < n_emb) ids[t] = -1 - k++;
-        ctx_set_embeds(c, n_emb ? emb : NULL, n_emb);
+        /* the media's tokens, in order: the state's pictures and clips, then the spoken questions' clips */
+        int n_seq = n_emb;
+        float *seq = emb;
+        for (int k = 0; k < ng; k++) n_seq += q[g0 + k].vn;
+        if (n_seq > n_emb) {
+            seq = (float *)malloc(sizeof(float) * (size_t)n_seq * D);
+            if (n_emb) memcpy(seq, emb, sizeof(float) * (size_t)n_emb * D);
+            for (int k = 0, at = n_emb; k < ng; at += q[g0 + k].vn, k++)
+                if (q[g0 + k].vn) memcpy(seq + (size_t)at * D, q[g0 + k].vemb, sizeof(float) * (size_t)q[g0 + k].vn * D);
+        }
+        for (int t = 0, k = 0; n_seq && t < n; t++)
+            if ((ids[t] == img_id || ids[t] == aud_id) && k < n_seq) ids[t] = -1 - k++;
+        ctx_set_embeds(c, n_seq ? seq : NULL, n_seq);
         if (ok && !ctx_decide(c, ids, n, grp, rows, nr, lg, hrows, nh, hid, group_reads ? ps.width : 0, keys)) {
             snprintf(err, errlen, "the state and its questions take %d tokens, more than the batch holds (see --ctx)", n);
             *bad = 0;
@@ -1375,6 +1539,8 @@ int decide_json(Context *c, const Model *m, const Tokenizer *tk, Vision *vis, co
                 r++;
             }
         }
+        ctx_set_embeds(c, NULL, 0);
+        if (seq != emb) free(seq);
         free(keys);
         free(hid);
         free(lg);

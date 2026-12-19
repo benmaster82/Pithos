@@ -90,7 +90,7 @@ typedef struct {
     int bidir;                      /* attention over the whole chunk, not causal (the LFM3-Audio depth decoder) */
     int n_rot;                      /* RoPE on the first n_rot dims of each head (head_dim: all) */
     int q_gate;                     /* attn_q gives per head [q | gate]: output * sigmoid(gate) (Qwen3.5) */
-    int decision;                   /* lfm3.decision.type lfm3-d1: a d1 decision model (decide.c) */
+    int decision;                   /* lfm3.decision.type: a d1 decision model (decide.c), 1 lfm3-d1, 2 lfm3-d1-omni (hears audio) */
     float dtemp[3];                 /* its calibration temperatures: noul, choice, score */
     int ssm_conv_k, ssm_kh, ssm_vh, ssm_d;  /* DeltaNet: conv taps, K and V heads, head size */
     int ff_shexp;                   /* shared expert size, 0: none */

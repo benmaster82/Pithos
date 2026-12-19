@@ -133,6 +133,35 @@ static const float *load_f32_conv(Model *m, const char *name, int n, char *err, 
     return f;
 }
 
+/* an F16 or F32 matrix as Q8_0, in memory the model owns: the blocks multiply int8 activations,
+ * which need quantized weights (d1-Omni-2B's projector file holds its encoders in F16) */
+static int mat_to_q8_0(Model *m, Mat *w, char *err, int errlen) {
+    if (!w->data || (w->type != GGML_F16 && w->type != GGML_F32)) return 1;
+    if (w->cols % QK_K) { snprintf(err, errlen, "a %d-wide matrix cannot be quantized to Q8_0", w->cols); return 0; }
+    const int nb = w->cols / QK8_0;
+    block_q8_0 *q = (block_q8_0 *)malloc(sizeof(block_q8_0) * (size_t)nb * w->rows);
+    int8_t *qs = (int8_t *)malloc((size_t)w->cols);
+    f16_t *d = (f16_t *)malloc(sizeof(f16_t) * (size_t)nb);
+    void **o = (void **)realloc(m->owned, sizeof(void *) * (size_t)(m->n_owned + 1));
+    if (!q || !qs || !d || !o) { free(q); free(qs); free(d); snprintf(err, errlen, "out of memory"); return 0; }
+    m->owned = o;
+    m->owned[m->n_owned++] = q;
+    for (int r = 0; r < w->rows; r++) {
+        KS.row_to_q8_0(w->type, w->data + (size_t)r * w->row_bytes, w->cols, qs, d);
+        for (int b = 0; b < nb; b++) {
+            q[(size_t)r * nb + b].d = d[b];
+            memcpy(q[(size_t)r * nb + b].qs, qs + (size_t)b * QK8_0, QK8_0);
+        }
+    }
+    free(qs);
+    free(d);
+    w->type = GGML_Q8_0;
+    w->data = (const uint8_t *)q;
+    w->row_bytes = sizeof(block_q8_0) * (size_t)nb;
+    w->expert_stride = w->row_bytes * (size_t)w->rows;
+    return 1;
+}
+
 #define REQ(expr) do { if ((expr) <= 0) goto fail; } while (0)
 #define REQP(expr) do { if (!(expr)) goto fail; } while (0)
 
@@ -701,8 +730,9 @@ int model_load(Model *m, const char *path, char *err, int errlen) {
     uint64_t dl = 0;
     const char *dt = gguf_get_str(g, KEY("decision.type"), &dl);
     if (dt) {
-        if (dl != 7 || memcmp(dt, "lfm3-d1", 7)) { snprintf(err, errlen, "unsupported decision model '%.*s'", (int)dl, dt); goto fail; }
-        m->decision = 1;
+        if (dl == 7 && !memcmp(dt, "lfm3-d1", 7)) m->decision = 1;
+        else if (dl == 12 && !memcmp(dt, "lfm3-d1-omni", 12)) m->decision = 2;
+        else { snprintf(err, errlen, "unsupported decision model '%.*s'", (int)dl, dt); goto fail; }
         static const char *const kind[3] = { "noul", "choice", "score" };
         for (int i = 0; i < 3; i++) {
             snprintf(key, sizeof(key), "%s.decision.temperature.%s", m->arch, kind[i]);
@@ -890,6 +920,8 @@ int model_load_lfm_part(Model *m, const char *path, const char *prefix, const ch
         REQ(load_mat(m, &L->w_gate, T("ffn_gate.weight"), 1, err, errlen));
         REQ(load_mat(m, &L->w_up, T("ffn_up.weight"), 1, err, errlen));
         REQ(load_mat(m, &L->w_down, T("ffn_down.weight"), 1, err, errlen));
+        Mat *mats[9] = { &L->wq, &L->wk, &L->wv, &L->wo, &L->in_proj, &L->out_proj, &L->w_gate, &L->w_up, &L->w_down };
+        for (int i = 0; i < 9; i++) REQ(mat_to_q8_0(m, mats[i], err, errlen));
     }
 #undef T
     return 1;

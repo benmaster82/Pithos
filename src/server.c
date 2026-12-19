@@ -3030,12 +3030,12 @@ static void route(Conn *c, Req *r) {
     int s1 = is_path(r->path, "/v1/systemone", "/systemone");
     if (!chat && !compl && !tokn && !tmpl && !tcall && !trans && !speech && !transl && !s1) { send_error(c, 404, "not_found_error", "unknown endpoint"); return; }
     if (!post) { send_error(c, 405, "invalid_request_error", "use POST"); return; }
-    if (trans || transl) { handle_transcription(c, r, transl); return; }
-    if (s1 ? !S.m->decision : S.m->decision && (chat || compl || speech)) {
+    if (s1 ? !S.m->decision : S.m->decision && (chat || compl || speech || trans || transl)) {
         send_error(c, 400, "invalid_request_error", s1 ? "/v1/systemone needs a decision model (d1)"
                                                        : "this is a decision model (d1): ask its questions at /decide or POST /v1/systemone");
         return;
     }
+    if (trans || transl) { handle_transcription(c, r, transl); return; }
     char err[160];
     Json *body = json_parse(r->body, r->body_len, err, sizeof(err));
     if (!body || body->t != J_OBJ) {
@@ -3071,7 +3071,7 @@ static void handle_systemone(Conn *c, const Json *body) {
     pcache_clear(S.pc);   /* the pass leaves the context holding its own sequence */
     const double t0 = time_sec();
     Buf out = { 0 };
-    const int ok = decide_json(S.ctx, S.m, S.tk, S.cfg.vision, body, set_size, 0, &out, &bad, err, sizeof(err));
+    const int ok = decide_json(S.ctx, S.m, S.tk, S.cfg.vision, S.cfg.audio, body, set_size, 0, &out, &bad, err, sizeof(err));
     const double dt = time_sec() - t0;
     S.busy = 0;
     lock_release(S.lock);

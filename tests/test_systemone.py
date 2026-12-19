@@ -1,5 +1,6 @@
 """POST /v1/systemone against --decide: the server (started here, stopped at the end) answers each request as the
-command line does, pictures sent as data URLs; and it refuses what it should.
+command line does, pictures and clips sent as data URLs, spoken questions as input_audio parts; and it refuses what it
+should.
     python tests/test_systemone.py pithos.exe d1-2B.gguf request.json... [--port 8093] [--gpu off|auto]"""
 import base64
 import json
@@ -74,6 +75,11 @@ try:
         body = dict(req)
         if body.get("images"):
             body["images"] = [data_url(p) for p in body["images"]]
+        if body.get("files"):
+            body["files"] = [data_url(p) for p in body["files"]]
+        body["questions"] = {name: dict(q, instructions={"type": "input_audio", "input_audio": {
+            "data": data_url(q["instructions"]["path"]).split(",")[1], "format": "wav"}})
+            if isinstance(q.get("instructions"), dict) and "path" in q["instructions"] else q for name, q in req["questions"].items()}
         status, got = post("/v1/systemone", body)
         check(f"{os.path.basename(path)}: status 200", status == 200, json.dumps(got)[:300])
         if status == 200:
@@ -85,6 +91,8 @@ try:
     check("/props: decision model", props.get("decision") is True, str(props.get("decision")))
     check("/props: pictures when any request has some", props["modalities"]["vision"] or
           not any(json.load(open(p, encoding="utf-8")).get("images") for p in requests), str(props["modalities"]))
+    check("/props: audio when any request has clips", props["modalities"]["audio"] or
+          not any(json.load(open(p, encoding="utf-8")).get("files") for p in requests), str(props["modalities"]))
     with urllib.request.urlopen(url + "/decide", timeout=10) as r:
         page = r.read().decode("utf-8")
     check("/decide: the page", r.status == 200 and "/v1/systemone" in page)
@@ -99,6 +107,15 @@ try:
     check("a box without a picture: 400", status == 400 and "exactly one picture" in json.dumps(got), str(got))
     status, got = post("/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}]})
     check("chat on a decision model: 400", status == 400, str(got))
+    status, got = post("/v1/audio/transcriptions", {})
+    check("a transcription on a decision model: 400", status == 400, str(got))
+    status, got = post("/v1/systemone", {"state": None, "files": ["data:video/mp4;base64,AAAA"], "questions": {"q": {"type": "noul", "instructions": "?"}}})
+    deaf = not props["modalities"]["audio"]   # a model that hears no clips refuses every one as such
+    check("a video: 400", status == 400 and ("no audio" if deaf else "video") in json.dumps(got), str(got))
+    status, got = post("/v1/systemone", {"state": "x", "files": ["C:/Windows/media/tada.wav"], "questions": {"q": {"type": "noul", "instructions": "?"}}})
+    check("a file path as a clip: 400", status == 400 and ("no audio" if deaf else "data URL") in json.dumps(got), str(got))
+    status, got = post("/v1/systemone", {"state": "x", "questions": {"q": {"type": "noul", "instructions": {"type": "image", "path": "x.png"}}}})
+    check("a picture as spoken instructions: 400", status == 400, str(got))
     status, got = post("/v1/systemone", {"state": "x", "set_size": 0, "questions": {"q": {"type": "noul", "instructions": "?"}}})
     check("set_size 0: 400", status == 400, str(got))
 finally:
