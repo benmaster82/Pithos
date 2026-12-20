@@ -126,9 +126,10 @@ prompt 328 tok/s, generation 82 (Direct3D 12: 336 / 70).
     libavcodec loaded at run time, if present.
   - Detection by content (the first bytes), not by the file name. Resampling to 16 kHz and the
     mono mix stay as today.
-- [ ] **Tool calls in spoken answers**: the model card's mode ("Respond with function calls, and
-  interleaved text and audio." and the tools, no prefill): the model starts with `<tool_call>`
-  or `<|mixed_start|>`. Read-only tools first in `/talk`; actions ask for confirmation.
+- [ ] **Tool calls in spoken answers with LFM3-Audio**: the model card's mode ("Respond with function
+  calls, and interleaved text and audio." and the tools, no prefill): the model starts with
+  `<tool_call>` or `<|mixed_start|>`. Done for LFM3-Omni (its `/talk` uses the tools that need no
+  confirmation); actions would ask for confirmation.
 - [ ] **A separate answer server in `/talk`**: transcription and speech from LFM3-Audio, the
   answers from a larger model on another Pithos server (a setting of the page).
 - [ ] **Live ASR** (`Perform live ASR.`, English, ~1 s chunks): captions while the user speaks.
@@ -209,6 +210,9 @@ chat (the API, `--image`, Pandora's attach button); its prompts are the tokens o
   questions ("what you see and hear") need it; for now the soundtrack is a separate clip.
 - [ ] **Compared with Liquid's Python code** (bf16, 4.3 GB): checked so far against its processor
   (the same tokens) and llama.cpp (the same answers).
+- [ ] **Faster tool steps in `/talk`**: each step processes the tools and the turn's audio again (the
+  prompt of a request with audio is not reused), so an answer after a tool starts about 7 s after
+  the question, against 0.7 s without tools.
 - [ ] **Attachments kept with saved conversations** in Pandora (IndexedDB rather than
   localStorage).
 
@@ -218,7 +222,8 @@ chat (the API, `--image`, Pandora's attach button); its prompts are the tokens o
   prompt and its speech sampling read from the projector (temperature 0.4, penalty 1.2 over 64 frames);
   pictures (`image_url`) and videos (frames) in chat, one list of media expanded in prompt order;
   `--image`; Pandora's attach button; `/talk` in the model's own voice in its 18 speech languages
-  (`voice_languages` in `/props`); F16 depth decoder gates quantized to Q8_0 when loaded. Same prompt
+  (`voice_languages` in `/props`), with tool calls (`voice_tools`: the tools that need no
+  confirmation, up to 3 steps a turn, a spoken answer with `tools` left to start as the model picks); F16 depth decoder gates quantized to Q8_0 when loaded. Same prompt
   tokens as Liquid's processor; LFM3-Audio, LFM3-1.7B and the d1 models unchanged.
 - Branch `d1-omni`: d1-Omni-2B (experimental), the decision model that also hears: recordings in
   the state (`files`, WAV data URLs), spoken questions (`input_audio` instructions), its calibration

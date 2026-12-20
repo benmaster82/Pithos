@@ -120,6 +120,8 @@ dialog h2 { margin: 0 0 14px; font-size: 16px; }
     <h2>Voice settings</h2>
     <div class="field"><label for="sLang">Language</label><select id="sLang"></select>
       <div class="help" id="langHelp">English uses the model's own spoken answers (fastest). Other languages go through transcription and speech synthesis.</div></div>
+    <div class="field" id="toolsField" hidden><label><input type="checkbox" id="sTools"> Tools</label>
+      <div class="help" id="toolsHelp">Pandora may look things up while it answers: the time, a calculation, a web search, a page, a file.</div></div>
     <div class="field"><label for="sVoice">Voice</label><select id="sVoice"><option value="female">Female</option><option value="male">Male</option></select>
       <div class="help">For the synthesized languages; in English the model speaks with its own voice.</div></div>
     <div class="dlg-foot"><button class="btn" value="save">Done</button></div>
@@ -132,7 +134,9 @@ dialog h2 { margin: 0 0 14px; font-size: 16px; }
  * the turn's audio goes to /v1/chat/completions with modalities ["text", "audio"], and the model
  * answers in speech directly (streamed 16-bit 24 kHz PCM, plus its text as captions). Other
  * languages: /v1/audio/transcriptions, a text answer, then /v1/audio/speech a sentence at a time.
- * Speaking while Pandora talks interrupts it. Nothing is stored but the settings. */
+ * Speaking while Pandora talks interrupts it. Nothing is stored but the settings. With LFM3-Omni the
+ * spoken turns carry the server's tools that need no confirmation (/props voice_tools): the page runs
+ * the model's calls through /v1/tools/call and sends their results back, until the model speaks. */
 const $ = (id) => document.getElementById(id);
 const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
@@ -144,7 +148,12 @@ const LANGS = [["en", "English"], ["it", "Italiano"], ["fr", "Français"], ["de"
 const NAMES = { en: "English", it: "Italian", fr: "French", de: "German", es: "Spanish", pt: "Portuguese", nl: "Dutch", pl: "Polish",
                 sv: "Swedish", da: "Danish", fi: "Finnish", el: "Greek", tr: "Turkish", ar: "Arabic", he: "Hebrew", ja: "Japanese",
                 ko: "Korean", zh: "Chinese" };
-const cfg = Object.assign({ lang: "", voice: "female" }, store.get("pithos.talk", {}));
+const cfg = Object.assign({ lang: "", voice: "female", tools: true }, store.get("pithos.talk", {}));
+const TOOL_STEPS = 3;      /* tool steps of a turn; the next request has no tools, so the model speaks */
+let talkTools = [];        /* the server's tools that need no confirmation (voice_tools) */
+const TOOL_SAYS = { web_search: "Searching the web", fetch_url: "Reading a page", calculator: "Calculating",
+                    get_current_datetime: "Checking the time", list_directory: "Looking at the files", read_file: "Reading a file",
+                    find_files: "Looking for files", search_text: "Searching the files" };
 const lang = () => cfg.lang || (LANGS.some((l) => l[0] === (navigator.language || "en").slice(0, 2)) ? navigator.language.slice(0, 2) : "en");
 /* the model answers in its own voice in these languages (/props), others go through transcription and speech synthesis */
 const native = () => ((props && props.voice_languages) || ["en"]).includes(lang());
@@ -364,27 +373,55 @@ async function sse(r, on) {
   }
 }
 
-/* English: the model hears the turn and answers in speech */
+/* the model's own voice: it hears the turn and answers in speech, calling tools first if it wants */
 async function answerNative(wav, t) {
   $("capUser").textContent = "";
   history.push({ role: "user", content: [{ type: "input_audio", input_audio: { data: b64(wav), format: "wav" } }] });
-  history = history.slice(-6);   /* the last three exchanges: their audio goes with each turn */
-  while (history.length && history[0].role !== "user") history.shift();
-  let text = "";
-  const r = await fetch("/v1/chat/completions", {
-    method: "POST", headers: { "Content-Type": "application/json" }, signal: ctrl.signal,
-    body: JSON.stringify({ messages: [{ role: "system", content: "Respond with interleaved text and audio." }, ...history],
-                           modalities: ["text", "audio"], audio: { voice: cfg.voice, format: "pcm16" }, stream: true }),
-  });
-  await sse(r, (j) => {
+  /* the last three exchanges, with their tool steps: their audio goes with each turn */
+  for (let i = history.length - 1, users = 0; i >= 0; i--)
+    if (history[i].role === "user" && ++users === 3) { history = history.slice(i); break; }
+  const tools = cfg.tools && talkTools.length ? talkTools : null;
+  let text = "", spoke = false;
+  for (let step = 0; ; step++) {
+    let calls = [], fin = null;
+    text = "";
+    const r = await fetch("/v1/chat/completions", {
+      method: "POST", headers: { "Content-Type": "application/json" }, signal: ctrl.signal,
+      body: JSON.stringify(Object.assign({ messages: [{ role: "system", content: "Respond with interleaved text and audio." }, ...history],
+                                           modalities: ["text", "audio"], audio: { voice: cfg.voice, format: "pcm16" }, stream: true },
+                                         tools && step < TOOL_STEPS ? { tools } : {})),
+    });
+    await sse(r, (j) => {
+      if (t !== turn) return;
+      for (const c of j.choices || []) {
+        const d = c.delta || {};
+        if (d.content) { text += d.content; $("capBot").textContent = text; }
+        if (d.audio && d.audio.data) { spoke = true; playPCM16(d.audio.data, t); }
+        if (d.tool_calls) calls = calls.concat(d.tool_calls);
+        if (c.finish_reason) fin = c.finish_reason;
+      }
+    });
     if (t !== turn) return;
-    for (const c of j.choices || []) {
-      const d = c.delta || {};
-      if (d.content) { text += d.content; $("capBot").textContent = text; }
-      if (d.audio && d.audio.data) playPCM16(d.audio.data, t);
+    if (fin !== "tool_calls" || !calls.length) break;
+    history.push({ role: "assistant", content: text, tool_calls: calls.map((c) => ({ id: c.id, type: "function", function: c.function })) });
+    for (const c of calls) {
+      $("capBot").textContent = (TOOL_SAYS[c.function.name] || "Using " + c.function.name) + "…";
+      let content;
+      try {
+        const tr = await fetch("/v1/tools/call", { method: "POST", headers: { "Content-Type": "application/json" }, signal: ctrl.signal,
+                                                   body: JSON.stringify({ name: c.function.name, arguments: c.function.arguments }) });
+        const tj = await tr.json();
+        content = tj.content !== undefined ? String(tj.content) : (tj.error && tj.error.message) || "error";
+      } catch (e) {
+        if (e.name === "AbortError") throw e;
+        content = "The tool call failed: " + e.message;
+      }
+      if (t !== turn) return;
+      history.push({ role: "tool", tool_call_id: c.id, content: content.slice(0, 8000) });
     }
-  });
-  if (t === turn) history.push({ role: "assistant", content: text.trim() });
+  }
+  if (!spoke && /[\p{L}\p{N}]/u.test(text)) speak(text.replace(/[*_#`>]+/g, " ").replace(/\s+/g, " ").trim(), t);   /* it answered in text */
+  history.push({ role: "assistant", content: text.trim() });
 }
 
 /* other languages: transcription, a short text answer, its sentences spoken one after another */
@@ -506,6 +543,15 @@ async function init() {
   for (const [code, name] of LANGS) $("sLang").add(new Option(name + (own.includes(code) ? " (native voice)" : ""), code));
   $("sLang").add(new Option("As the browser", ""), 0);
   if (own.length > 1) $("langHelp").textContent = "Languages marked native use the model's own spoken answers (fastest). The others go through transcription and speech synthesis.";
+  if (props && props.voice_tools) {
+    try {
+      const tj = await (await fetch("/v1/tools")).json();
+      talkTools = (tj.tools || []).filter((x) => !x.confirm).map((x) => ({ type: "function", function: x.function }));
+    } catch (e) {}
+    $("toolsField").hidden = !talkTools.length;
+    $("toolsHelp").textContent = "In the languages marked native, Pandora may use " + talkTools.map((x) => x.function.name).join(", ") +
+      " while it answers (the tools that need no confirmation).";
+  }
   const m = (props && props.modalities) || {};
   if (props && !(m.audio && m.speech)) {
     note("This model cannot talk: start Pithos with LFM3-Audio or LFM3-Omni and its mmproj file next to it.", true);
@@ -520,10 +566,12 @@ async function init() {
 $("mainBtn").addEventListener("click", () => (state === "off" ? start() : end()));
 $("muteBtn").addEventListener("click", () => { muted = !muted; vad.rec = null; renderMute(); });
 $("stage").addEventListener("click", () => { if (state === "speaking") { stopSpeaking(); setState("listening"); } });
-$("settingsBtn").addEventListener("click", () => { $("sLang").value = cfg.lang; $("sVoice").value = cfg.voice; $("settings").showModal(); });
+$("settingsBtn").addEventListener("click", () => { $("sLang").value = cfg.lang; $("sVoice").value = cfg.voice; $("sTools").checked = cfg.tools;
+  $("settings").showModal(); });
 $("settings").addEventListener("close", () => {
   cfg.lang = $("sLang").value;
   cfg.voice = $("sVoice").value;
+  cfg.tools = $("sTools").checked;
   store.set("pithos.talk", cfg);
   renderLang();
 });

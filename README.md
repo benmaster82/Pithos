@@ -405,7 +405,14 @@ pictures and videos:
   takes a video's frames: 2 a second, at most 64, 512 pixels across). They stay in the page: a
   saved conversation keeps their names only.
 - On `/talk` the model answers in its own voice in all 18 languages of its speech, Italian
-  included, where LFM3-Audio speaks English only.
+  included, where LFM3-Audio speaks English only, and it uses tools while it answers: the time, a
+  calculation, a web search, a page, the workspace's files (the tools that need no confirmation;
+  Settings turns them off). The page runs its calls and sends the results back, up to 3 steps a
+  turn, then the model says its answer. Asked the time, it checks it and says it about 7 s after
+  the question; a web search with the pages it opens takes much longer.
+- Over the API, a spoken answer (`"modalities": ["text", "audio"]`) with `tools` leaves the model
+  its first token, as the model card does: a tool call ends the answer with `finish_reason`
+  `tool_calls`, otherwise it speaks.
 - The model does not reason: every answer opens with the template's empty `<think></think>`.
 
 ```

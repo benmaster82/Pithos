@@ -1447,7 +1447,10 @@ static int render_chat(const Json *messages, const Json *tools, int preserve_thi
     (*bounds)[nb++] = out->n;
     /* after audio, or with the reasoning off for a template without reasoning blocks, the plain
      * generation prompt of LFM3-Audio's template (after audio the model may open <think> itself) */
-    const char *gp = t_voice ? (S.omni ? "<|im_start|>assistant\n<think></think><|mixed_start|>" : "<|im_start|>assistant\n<|mixed_start|>")
+    /* a spoken answer opens with <|mixed_start|>; with tools LFM3-Omni picks its first token itself: a tool
+     * call, <|mixed_start|> to speak, or text */
+    const char *gp = t_voice ? (S.omni ? (truthy(tools) ? plain_prompt(1) : "<|im_start|>assistant\n<think></think><|mixed_start|>")
+                                       : "<|im_start|>assistant\n<|mixed_start|>")
                      : S.omni || (t_collect && S.n_clips) ? plain_prompt(S.omni)
                      : think ? "<|im_start|>assistant\n<think>"
                      : S.reasons ? think_off_prompt(S.lfm3) : "<|im_start|>assistant\n";
@@ -2179,7 +2182,9 @@ static void send_audio(Gen *g, const float *pcm, int n) {
  * frames of speech, and so on; <|text_end|> ends the text, the speech goes on to its end code,
  * after which the model writes text again (usually <|im_end|>). As generate() in the reference.
  * The text streams as content (the captions), the speech as audio. */
-static void generate_voice(Gen *g, float *lg, const Toks *prompt) {
+/* free_start: the prompt ends before the speech marker (tools): the model starts in text and may open speech
+ * with <|mixed_start|> or <|audio_start|>, or call a tool. */
+static void generate_voice(Gen *g, float *lg, const Toks *prompt, int free_start) {
     enum { TEXT, AUDIO, MIXED };
     Sampler smp;
     sampler_init(&smp, &g->sp, S.m->n_vocab);
@@ -2195,7 +2200,7 @@ static void generate_voice(Gen *g, float *lg, const Toks *prompt) {
     float *row = (float *)malloc(sizeof(float) * (size_t)S.m->dim);
     ctx_set_embeds(S.ctx, row, 1);
     speech_reset(sp);
-    int mode = MIXED, slots = 6, speaking = 0, text_done = 0, frames = 0, in_speech = 0;
+    int mode = free_start ? TEXT : MIXED, slots = 6, speaking = 0, text_done = 0, frames = 0, in_speech = 0;
     const float *h = ctx_hidden(S.ctx);
     const int limit = g->max_tokens > 0 ? g->max_tokens : ctx_n_ctx(S.ctx);
     const double t0 = time_sec();
@@ -2211,7 +2216,7 @@ static void generate_voice(Gen *g, float *lg, const Toks *prompt) {
             if (interleaving && tok == S.t_text_end) {
                 text_done = 1;
                 speaking = 1;
-            } else if (!interleaving && tok == S.t_text_end) {
+            } else if (!interleaving && tok == S.t_text_end && !(free_start && g->state == ST_TOOL)) {
                 g->finish = FIN_STOP;
                 break;
             } else if (!interleaving && tok == S.t_audio_start) {
@@ -2264,6 +2269,7 @@ static void generate_voice(Gen *g, float *lg, const Toks *prompt) {
     }
     if (in_speech) send_audio(g, pcm, speech_flush(sp, pcm));   /* stopped mid-speech */
     else speech_reset(sp);
+    if (g->finish == FIN_STOP && g->ncalls) g->finish = FIN_TOOLS;
     ctx_set_embeds(S.ctx, NULL, 0);
     if (!g->content.s) buf_add(&g->content, "", 0);
     if (!g->reasoning.s) buf_add(&g->reasoning, "", 0);
@@ -2530,7 +2536,7 @@ static void handle_chat(Conn *c, const Json *body) {
             conn_send(c, b.s, b.n);
             buf_free(&b);
         }
-        if (voice) generate_voice(&g, lg, &t);
+        if (voice) generate_voice(&g, lg, &t, S.omni && truthy(g.tools));
         else generate(&g, lg, &t);
         send_final(&g);
     } else if (g.finish != FIN_ABORT) {
@@ -2661,6 +2667,8 @@ static void handle_props(Conn *c) {
         buf_add(&b, S.omni ? "\"voice_languages\":[\"ar\",\"da\",\"de\",\"el\",\"en\",\"es\",\"fi\",\"fr\",\"he\",\"it\",\"ja\",\"ko\",\"nl\",\"pl\","
                                  "\"pt\",\"sv\",\"tr\",\"zh\"],"
                              : "\"voice_languages\":[\"en\"],", -1);
+    /* LFM3-Omni calls tools in its spoken answers too (the prompt leaves it the first token) */
+    if (S.cfg.speech && S.omni && S.cfg.tools && tools_count(S.cfg.tools)) buf_add(&b, "\"voice_tools\":true,", -1);
     buf_add(&b, "\"system_info\":", -1);
     buf_json_str(&b, S.cfg.info ? S.cfg.info : "", -1);
     buf_printf(&b, ",\"default_generation_settings\":{\"n_ctx\":%d,\"params\":{\"temperature\":%g,\"top_k\":%d,"
