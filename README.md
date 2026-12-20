@@ -2011,6 +2011,7 @@ for each of the 30 convolution layers.
 | `PITHOS_AUDIO_DUMP=PREFIX` | `--audio`: write the log-mel features, the encoder input and output and the embeddings as raw f32 files `PREFIX.mel`, `.pre`, `.hid`, `.emb` |
 | `PITHOS_DECIDE_DEBUG=1` | decision models: print each sequence's tokens, slots, option codes and question text, and the probabilities of the options |
 | `PITHOS_VISION_DUMP=PREFIX`, `PITHOS_VISION_PROF=1` | pictures: write the processor's pixel values, the vision encoder's output and the embeddings as raw f32 files `PREFIX.pixels`, `.tower`, `.features`; print the encoder's time |
+| `PITHOS_PROMPT_DUMP=FILE` | server: write each chat prompt's token ids to FILE, -1 for each embedding of a picture, frame pair or clip (to compare with a reference processor) |
 
 ## Limitations
 Planned improvements, in order of priority, are in [ROADMAP.md](ROADMAP.md).
