@@ -217,15 +217,16 @@ chat (the API, `--image`, Pandora's attach button); its prompts are the tokens o
   localStorage).
 
 ## Done
-- Branch `lfm3-omni`: LFM3-Omni-2B (experimental): its template (audio, pictures and videos between
+- v0.9.5: LFM3-Omni-2B (experimental): its template (audio, pictures and videos between
   the vision span tokens, every answer after an empty `<think></think>`, no reasoning), its translation
   prompt and its speech sampling read from the projector (temperature 0.4, penalty 1.2 over 64 frames);
   pictures (`image_url`) and videos (frames) in chat, one list of media expanded in prompt order;
   `--image`; Pandora's attach button; `/talk` in the model's own voice in its 18 speech languages
   (`voice_languages` in `/props`), with tool calls (`voice_tools`: the tools that need no
-  confirmation, up to 3 steps a turn, a spoken answer with `tools` left to start as the model picks); F16 depth decoder gates quantized to Q8_0 when loaded. Same prompt
-  tokens as Liquid's processor; LFM3-Audio, LFM3-1.7B and the d1 models unchanged.
-- Branch `d1-omni`: d1-Omni-2B (experimental), the decision model that also hears: recordings in
+  confirmation, up to 3 steps a turn, a spoken answer with `tools` left to start as the model
+  picks); F16 depth decoder gates quantized to Q8_0 when loaded. Same prompt tokens as Liquid's
+  processor; every other model gives the same answers as in v0.9.4.1.
+- v0.9.5: d1-Omni-2B (experimental), the decision model that also hears: recordings in
   the state (`files`, WAV data URLs), spoken questions (`input_audio` instructions), its calibration
   tables read from the GGUF file, both encoders from one projector file (F16 encoder blocks
   quantized to Q8_0 when loaded), the `/decide` page's Audio card and microphone buttons,
