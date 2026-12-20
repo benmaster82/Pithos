@@ -54,6 +54,13 @@ const char *think_on_prompt(int family);
  * the reasoning off its turn starts plainly (an answer written after "<think>\n</think>\n" often
  * ends with a second </think> and the answer again). Asked to reason, it reasons after "<think>". */
 int template_reasons(const Model *m);
+/* LFM3-Omni's template: every picture, video and clip between <|vision_start|> and <|vision_end|>,
+ * each assistant turn opened with an empty <think></think> (the model does not reason). */
+int template_omni(const Model *m);
+/* The markup of a clip in the prompt: <|audio|> (one per encoder frame once expanded), wrapped
+ * for LFM3-Omni; and the opening of the assistant turn after audio or with the reasoning off. */
+const char *audio_markup(int omni);
+const char *plain_prompt(int omni);
 
 /* Serves until the process is terminated. Returns non-zero if the socket cannot be opened. */
 int server_run(const ServerConfig *cfg, Model *m, Context *ctx, Tokenizer *tk, PCache *pc);

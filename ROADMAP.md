@@ -201,7 +201,25 @@ questions.
   server, or two servers) answering quick questions before a reply is generated: does this need a
   tool, which one, which language or topic, is the draft answer safe to send.
 
+## 12. LFM3-Omni-2B (experimental)
+Everything LFM3-Audio does (transcription, translation, speech, `/talk`), and pictures and videos in
+chat (the API, `--image`, Pandora's attach button); its prompts are the tokens of Liquid's processor.
+
+- [ ] **A video's soundtrack between its frames** (`use_audio_in_video`): the model card's video
+  questions ("what you see and hear") need it; for now the soundtrack is a separate clip.
+- [ ] **Compared with Liquid's Python code** (bf16, 4.3 GB): checked so far against its processor
+  (the same tokens) and llama.cpp (the same answers).
+- [ ] **Attachments kept with saved conversations** in Pandora (IndexedDB rather than
+  localStorage).
+
 ## Done
+- Branch `lfm3-omni`: LFM3-Omni-2B (experimental): its template (audio, pictures and videos between
+  the vision span tokens, every answer after an empty `<think></think>`, no reasoning), its translation
+  prompt and its speech sampling read from the projector (temperature 0.4, penalty 1.2 over 64 frames);
+  pictures (`image_url`) and videos (frames) in chat, one list of media expanded in prompt order;
+  `--image`; Pandora's attach button; `/talk` in the model's own voice in its 18 speech languages
+  (`voice_languages` in `/props`); F16 depth decoder gates quantized to Q8_0 when loaded. Same prompt
+  tokens as Liquid's processor; LFM3-Audio, LFM3-1.7B and the d1 models unchanged.
 - Branch `d1-omni`: d1-Omni-2B (experimental), the decision model that also hears: recordings in
   the state (`files`, WAV data URLs), spoken questions (`input_audio` instructions), its calibration
   tables read from the GGUF file, both encoders from one projector file (F16 encoder blocks

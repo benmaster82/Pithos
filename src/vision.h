@@ -19,9 +19,18 @@ struct Vulkan;
 int vision_set_vk(Vision *v, struct Vulkan *vk);
 
 /* The size a picture of w x h is read at: shrunk to at most max_pixels (0: no cap) as d1 caps it,
- * then to multiples of 32 within the processor's pixel range (smart_resize). 0 when its aspect
- * ratio is beyond 200. */
-int vision_size(int w, int h, int max_pixels, int *rw, int *rh);
+ * then to multiples of 32 within the processor's pixel range (smart_resize, the range the projector
+ * names). 0 when its aspect ratio is beyond 200. vision_tokens: its token count (0: beyond 200). */
+int vision_size(const Vision *v, int w, int h, int max_pixels, int *rw, int *rh);
+int vision_tokens(const Vision *v, int w, int h, int max_pixels);
+
+/* A video's frames as the video processor samples them: 2 a second evenly over its total frames
+ * at fps (at least 4, at most max_frames); their indices into idx (room for the count + 1: an odd
+ * count repeats the last), returns the count. vision_pair_time: the text before pair `pair`,
+ * "<1.2 seconds>", the middle of its frames (averaged: d1-2B's processor averages the two times,
+ * the Omni one divides their sum), as Python rounds it. */
+int vision_video_pick(int total, double fps, int max_frames, int *idx);
+void vision_pair_time(const int *idx, int pair, double fps, int averaged, char *s, int n);
 
 /* The embeddings [*n_tokens][lm_dim] of a picture (caller frees; NULL with err), one per 32 x 32
  * block in rows of blocks. PITHOS_VISION_DUMP=PREFIX writes, as f32, PREFIX.pixels (the

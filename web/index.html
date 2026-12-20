@@ -223,6 +223,15 @@ svg { width: 18px; height: 18px; flex: none; stroke: currentColor; fill: none; s
 .composer-right { display: flex; align-items: center; gap: 4px; flex: none; }
 .mic { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; flex: none; color: var(--muted); }
 .mic:hover { background: var(--surface); color: var(--text); }
+.attachments { display: flex; flex-wrap: wrap; gap: 8px; }
+.att { position: relative; width: 64px; height: 64px; border-radius: 10px; overflow: hidden; background: var(--surface); flex: none; }
+.att img, .msg-media img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.att .x { position: absolute; top: 3px; right: 3px; width: 20px; height: 20px; border-radius: 50%; background: #000a; color: #fff; display: grid; place-items: center; font-size: 13px; line-height: 1; }
+.att .tag, .msg-media .tag { position: absolute; left: 4px; bottom: 3px; font-size: 11px; color: #fff; background: #0009; border-radius: 4px; padding: 0 4px; }
+.att.wait { display: grid; place-items: center; color: var(--muted); }
+.msg-media { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; margin-bottom: 6px; max-width: 85%; }
+.msg-media > div { position: relative; width: 96px; height: 96px; border-radius: 12px; overflow: hidden; background: var(--surface); }
+.msg-seen { font-size: 12px; color: var(--faint); margin-bottom: 4px; }
 .mic[hidden], .mic-time[hidden] { display: none; }
 .mic.rec { background: var(--danger); color: #fff; animation: rec 1.4s ease-in-out infinite; }
 .mic.wait { cursor: progress; }
@@ -296,6 +305,7 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
     <div class="scroll" id="scroll"><div id="thread"></div></div>
     <div class="composer-wrap">
       <form class="composer" id="form">
+        <div class="attachments" id="attachments" hidden></div>
         <textarea id="input" rows="1" placeholder="Message Pandora…" autocomplete="off"></textarea>
         <div class="composer-row">
           <div class="composer-left">
@@ -305,6 +315,8 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
           </div>
           <div class="composer-right">
             <span class="mic-time" id="micTime" hidden></span>
+            <button type="button" class="mic" id="attachBtn" hidden aria-label="Attach" title="Attach pictures or videos: the model sees them"></button>
+            <input type="file" id="attachFile" accept="image/png,image/jpeg,video/*" multiple hidden>
             <button type="button" class="mic" id="mic" hidden aria-label="Dictate" title="Dictate: speak, then click again to write what you said"></button>
             <button class="send" id="send" type="submit" aria-label="Send" disabled></button>
           </div>
@@ -392,6 +404,7 @@ const I = {
   term: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/></svg>',
   speaker: '<svg viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 19V5L7.5 9.5z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>',
   mic: '<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>',
+  clip: '<svg viewBox="0 0 24 24"><path d="M20 11.5l-7.8 7.8a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg>',
   spin: '<svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-8-8"/></svg>',
 };
 
@@ -419,7 +432,12 @@ let busy = false, ctrl = null, stick = true;
 let toolsInfo = { tools: [], servers: [], workspace: "", web: false };
 const approvals = {};   /* tool_call_id -> resolve(allowed) while a card asks for confirmation */
 
-const saveChats = () => store.set("pithos.chats", chats);
+/* attached pictures and videos stay in the page (too large for localStorage): a saved message keeps their names */
+const saveChats = () => store.set("pithos.chats", chats.map((c) => Object.assign({}, c, { messages: c.messages.map((m) => {
+  if (!m.media) return m;
+  const { media, ...rest } = m;
+  return Object.assign(rest, { seen: media.map((x) => x.name) });
+}) })));
 const current = () => chats.find((c) => c.id === currentId) || null;
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
@@ -593,7 +611,10 @@ function toolCard(call, res) {
 function msgHTML(m, idx, last, list) {
   if (m.role === "tool") return "";
   if (m.role === "user") {
-    return '<div class="msg user' + (last ? " last" : "") + '" data-i="' + idx + '"><div class="bubble">' + esc(m.content) + '</div>' +
+    const media = m.media && m.media.length ? '<div class="msg-media">' + m.media.map((x) => '<div title="' + esc(x.name) + '"><img alt="" src="' +
+      (x.kind === "video" ? x.frames[0] : x.url) + '">' + (x.kind === "video" ? '<span class="tag">' + x.secs.toFixed(0) + " s</span>" : "") + "</div>").join("") + "</div>"
+      : m.seen && m.seen.length ? '<div class="msg-seen">' + I.clip.replace("<svg", '<svg width="12" height="12"') + " " + esc(m.seen.join(", ")) + "</div>" : "";
+    return '<div class="msg user' + (last ? " last" : "") + '" data-i="' + idx + '">' + media + (m.content ? '<div class="bubble">' + esc(m.content) + '</div>' : "") +
       '<div class="actions"><button data-act="edit" title="Edit">' + I.edit + '</button><button data-act="copy" title="Copy">' + I.copy + "</button></div></div>";
   }
   let h = '<div class="msg assistant' + (last ? " last" : "") + '" data-i="' + idx + '">';
@@ -699,7 +720,7 @@ function renderChats() {
 function renderComposer() {
   const b = $("send");
   if (busy) { b.innerHTML = '<span class="stop"></span>'; b.disabled = false; b.setAttribute("aria-label", "Stop"); }
-  else { b.innerHTML = I.up; b.disabled = !$("input").value.trim(); b.setAttribute("aria-label", "Send"); }
+  else { b.innerHTML = I.up; b.disabled = !$("input").value.trim() && !attached.some((x) => x.kind); b.setAttribute("aria-label", "Send"); }
 }
 
 /* ---------------- chat logic ---------------- */
@@ -793,8 +814,8 @@ function apiMessages(c, agent) {
         dated = true;
       }
       notes += namesNote(m.content);
-      out.push({ role: "user", content: notes ? notes + "\n" + m.content : m.content });
-    } else if (m.role === "user") out.push({ role: "user", content: m.content });
+      out.push({ role: "user", content: userContent(m, notes ? notes + "\n" + m.content : m.content) });
+    } else if (m.role === "user") out.push({ role: "user", content: userContent(m, m.content) });
     else if (m.role === "tool") out.push({ role: "tool", tool_call_id: m.tool_call_id, content: m.content || "" });
     else {
       const a = { role: "assistant", content: m.content || "" };
@@ -804,6 +825,15 @@ function apiMessages(c, agent) {
     }
   }
   return out;
+}
+
+/* a user message with its attachments as image_url and video parts; one saved without them says what it had */
+function userContent(m, text) {
+  if (m.media && m.media.length)
+    return m.media.map((x) => x.kind === "video" ? { type: "video", frames: x.frames, fps: x.fps } : { type: "image_url", image_url: { url: x.url } })
+      .concat(text ? [{ type: "text", text }] : []);
+  if (m.seen && m.seen.length) return "[Attached earlier, no longer available: " + m.seen.join(", ") + "]\n" + text;
+  return text;
 }
 
 /* One model call: streams a new assistant message into c. */
@@ -957,16 +987,19 @@ function titleOf(text) {
 
 function send(text) {
   text = text.trim();
-  if (!text || busy) return;
+  const media = attached.filter((x) => x.kind);
+  if ((!text && !media.length) || busy || attached.some((x) => !x.kind)) return;
   speakStop();
   let c = current();
   if (!c) {
-    c = { id: uid(), title: titleOf(text), updated: Date.now(), started: Date.now(), messages: [] };
+    c = { id: uid(), title: titleOf(text || media.map((x) => x.name).join(", ")), updated: Date.now(), started: Date.now(), messages: [] };
     chats.push(c);
     currentId = c.id;
     store.set("pithos.current", c.id);
   }
-  c.messages.push({ role: "user", content: text });
+  c.messages.push(media.length ? { role: "user", content: text, media } : { role: "user", content: text });
+  attached = [];
+  renderAttachments();
   c.updated = Date.now();
   $("input").value = "";
   autosize();
@@ -994,6 +1027,8 @@ async function loadProps() {
     server.audio = !!(p.modalities && p.modalities.audio);
     server.speech = !!(p.modalities && p.modalities.speech);
     server.decision = !!p.decision;
+    server.vision = !!(p.modalities && p.modalities.vision) && !p.decision;
+    $("attachBtn").hidden = !server.vision;
     server.ready = true;
     $("talkLink").hidden = !(server.speech && server.audio);
     renderThinkSel();
@@ -1396,6 +1431,69 @@ function speakStop() {
 }
 
 /* ---------------- events ---------------- */
+/* ---------------- attachments: pictures, and videos as frames (LFM3-Omni) ---------------- */
+let attached = [];   /* {kind: "image", url, name} | {kind: "video", frames, fps, secs, name}; no kind while a video is read */
+const VIDEO_FPS = 2, VIDEO_FRAMES = 64, VIDEO_SIDE = 512;
+
+/* a video file's frames as JPEG data URLs, VIDEO_FPS a second (at most VIDEO_FRAMES, evenly over it), with their rate */
+async function videoFrames(f) {
+  const el = document.createElement("video"), url = URL.createObjectURL(f);
+  el.muted = true;
+  el.preload = "auto";
+  try {
+    await new Promise((res, rej) => { el.onloadeddata = res; el.onerror = () => rej(new Error("cannot decode")); el.src = url; });
+    const d = el.duration;
+    if (!(d > 0) || !isFinite(d) || !el.videoWidth) throw new Error("no frames");
+    const n = Math.max(1, Math.min(VIDEO_FRAMES, Math.floor(d * VIDEO_FPS))), fps = n / d > VIDEO_FPS ? VIDEO_FPS : n / d;
+    const k = Math.min(1, VIDEO_SIDE / Math.max(el.videoWidth, el.videoHeight));
+    const cv = document.createElement("canvas");
+    cv.width = Math.max(1, Math.round(el.videoWidth * k));
+    cv.height = Math.max(1, Math.round(el.videoHeight * k));
+    const g = cv.getContext("2d"), frames = [];
+    for (let i = 0; i < n; i++) {
+      await new Promise((res) => { el.onseeked = res; el.currentTime = Math.min(i / fps, d - 0.001); });
+      g.drawImage(el, 0, 0, cv.width, cv.height);
+      frames.push(cv.toDataURL("image/jpeg", 0.9));
+    }
+    return { kind: "video", name: f.name, frames, fps, secs: d };
+  } finally { URL.revokeObjectURL(url); }
+}
+async function attach(files) {
+  for (const f of files) {
+    if (/^image\/(png|jpeg)$/.test(f.type)) {
+      const url = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(f); });
+      attached.push({ kind: "image", url, name: f.name });
+    } else if (f.type.startsWith("video/")) {
+      const slot = { name: f.name };
+      attached.push(slot);
+      renderAttachments();
+      try { Object.assign(slot, await videoFrames(f)); }
+      catch (e) { attached.splice(attached.indexOf(slot), 1); notice(f.name + ": the browser cannot read this video"); }
+    } else notice(f.name + ": only PNG and JPEG pictures, and videos");
+    renderAttachments();
+  }
+}
+function renderAttachments() {
+  const box = $("attachments");
+  box.hidden = !attached.length;
+  box.innerHTML = attached.map((x, i) => !x.kind ? '<div class="att wait" title="' + esc(x.name) + '">' + I.spin + "</div>"
+    : '<div class="att" title="' + esc(x.name) + '"><img alt="" src="' + (x.kind === "video" ? x.frames[0] : x.url) + '">' +
+      (x.kind === "video" ? '<span class="tag">' + x.secs.toFixed(0) + " s</span>" : "") +
+      '<button type="button" class="x" data-i="' + i + '" aria-label="Remove">×</button></div>').join("");
+  renderComposer();
+}
+$("attachBtn").innerHTML = I.clip;
+$("attachBtn").addEventListener("click", () => $("attachFile").click());
+$("attachFile").addEventListener("change", (e) => { attach([...e.target.files]); e.target.value = ""; });
+$("attachments").addEventListener("click", (e) => {
+  const b = e.target.closest(".x");
+  if (b) { attached.splice(+b.dataset.i, 1); renderAttachments(); }
+});
+document.addEventListener("paste", (e) => {
+  const fs = [...(e.clipboardData && e.clipboardData.files || [])].filter((f) => /^image\/(png|jpeg)$/.test(f.type));
+  if (fs.length && server.vision) { e.preventDefault(); attach(fs); }
+});
+
 function autosize() {
   const t = $("input");
   t.style.height = "auto";
@@ -1509,6 +1607,8 @@ $("thread").addEventListener("click", (e) => {
     run(c);
   } else if (act === "edit" && !busy) {
     $("input").value = m.content;
+    attached = (m.media || []).slice();
+    renderAttachments();
     c.messages.splice(i);
     saveChats();
     renderThread();

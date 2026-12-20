@@ -21,8 +21,11 @@ typedef struct {
     int repeat_last_n;           /* frames */
 } SpeechParams;
 
-/* the model card's sampling: temperature 1, top-k 128, penalty 1.1 over 4096 frames */
+/* LFM3-Audio's model card's sampling: temperature 1, top-k 128, penalty 1.1 over 4096 frames */
 SpeechParams speech_defaults(void);
+/* the sampling the projector names (clip.gen.audio.sampling.*: LFM3-Omni's temperature 0.4 and
+ * penalty 1.2 over 64 frames, no top-k), else speech_defaults */
+SpeechParams speech_params(const Speech *s);
 
 /* lm_dim and model_name (general.basename, or "") are checked against the projector.
  * max_frames: the longest audio of one speech_reset .. speech_flush (for the codec's cache). */
@@ -68,7 +71,7 @@ int speech_write_wav(const char *path, const float *pcm, int n, int rate);
 size_t speech_wav_bytes(const float *pcm, int n, int rate, unsigned char *out);
 
 /* The model's TTS prompt (its "tts" chat template) for text, a language (ISO code such as "it",
- * or a name) and a voice ("female" or "male"); the caller frees it. */
-char *speech_prompt(const char *text, const char *language, const char *voice);
+ * or a name) and a voice ("female" or "male"); omni: LFM3-Omni's (template_omni). The caller frees it. */
+char *speech_prompt(const char *text, const char *language, const char *voice, int omni);
 
 #endif

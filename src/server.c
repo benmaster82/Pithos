@@ -70,15 +70,18 @@ typedef struct {
     int qwen;                   /* Qwen3.5 / 3.6 template (render_chat_qwen), XML tool calls as LFM3; Qwen4 too */
     int qwen4;                  /* Qwen4's template (render_chat_qwen4) */
     int reasons;                /* template_reasons: 0 for LFM3-Audio (no reasoning blocks) */
-    int t_audio, t_think_start, t_audio_out, t_text_end, t_mixed_start, t_audio_start;
+    int omni;                   /* template_omni: LFM3-Omni */
+    int t_audio, t_think_start, t_audio_out, t_text_end, t_mixed_start, t_audio_start, t_image, t_video;
     /* Inkling 2: its blocks' header, content kinds and end (render_chat_inkling, on_token) */
     int ik, t_ik_head, t_ik_think, t_ik_text, t_ik_tool, t_ik_end;
-    /* Audio of the request being rendered, under the lock (audio_begin / audio_end): render_content
-     * turns input_audio parts into clips and toks_text each <|audio|> into the clip's token ids
-     * -1, -2... (ctx_set_embeds); prompts with them are not reused (the ids repeat). Only the thread
-     * serving that request (t_collect) does so: /tokenize and /apply-template run without the lock. */
-    struct { float *pcm; int n, ntok; } clip[16];
-    int n_clips, clip_used, clip_ids;
+    /* Media of the request being rendered, under the lock (media_begin / media_end): render_content
+     * turns input_audio parts into clips, image_url parts into pictures and video parts into pairs
+     * of frames (LFM3-Omni), and toks_text each placeholder (<|audio|>, <|image|>, <|video|>) into
+     * its item's token ids -1, -2... (ctx_set_embeds); prompts with them are not reused (the ids
+     * repeat). Only the thread serving that request (t_collect) does so: /tokenize and
+     * /apply-template run without the lock. */
+    struct Media { int kind; float *pcm; int n; Image a, b; int rw, rh, ntok; } *clip;
+    int n_clips, cap_clips, clip_used, clip_ids;
     char clip_err[160];
     float *emb;
     uint64_t rng;
@@ -88,7 +91,10 @@ typedef struct {
 } Server;
 
 static Server S;
-static PITHOS_THREAD_LOCAL int t_collect;   /* this thread renders an audio request (audio_begin) */
+static PITHOS_THREAD_LOCAL int t_collect;   /* this thread renders a request with media (media_begin) */
+
+enum { MEDIA_AUDIO, MEDIA_PICTURE, MEDIA_PAIR };
+#define CHAT_MAX_FRAMES 384                     /* LFM3-Omni's video processor */
 static PITHOS_THREAD_LOCAL int t_voice;     /* this thread renders a request answered in speech (handle_chat) */
 static PITHOS_THREAD_LOCAL const char *t_effort;   /* Inkling: the thinking effort level of the request being rendered */
 static PITHOS_THREAD_LOCAL int t_first_user;      /* render_chat: where the first user message starts (0: none) */
@@ -310,8 +316,9 @@ static void toks_text(Toks *t, const char *s, int len) {
         k = tok_encode(S.tk, s, len, 1, t->v + t->n, t->cap - t->n);
     }
     t->n += k;
-    for (int i = t->n - k; i < t->n && t_collect; i++) {
-        if (t->v[i] != S.t_audio || S.clip_used >= S.n_clips) continue;
+    for (int i = t->n - k; i < t->n && t_collect && S.clip_used < S.n_clips; i++) {
+        const int kind = S.clip[S.clip_used].kind;
+        if (t->v[i] != (kind == MEDIA_AUDIO ? S.t_audio : kind == MEDIA_PICTURE ? S.t_image : S.t_video)) continue;
         const int nt = S.clip[S.clip_used].ntok;
         if (t->n + nt > t->cap) {
             t->cap = t->n + nt + 1024;
@@ -357,26 +364,42 @@ static unsigned char *b64_decode(const char *s, int len, size_t *out_len) {
     return o;
 }
 
+static struct Media *media_add(int kind) {
+    if (S.n_clips == S.cap_clips) {
+        S.cap_clips = S.cap_clips ? 2 * S.cap_clips : 16;
+        S.clip = (struct Media *)realloc(S.clip, sizeof(*S.clip) * (size_t)S.cap_clips);
+    }
+    struct Media *it = &S.clip[S.n_clips++];
+    memset(it, 0, sizeof(*it));
+    it->kind = kind;
+    return it;
+}
+
+static int media_count(int kind) {
+    int n = 0;
+    for (int i = 0; i < S.n_clips; i++) n += S.clip[i].kind == kind;
+    return n;
+}
+
 static void add_clip(const unsigned char *wav, size_t len) {
     if (S.clip_err[0]) return;
-    if (S.n_clips >= (int)(sizeof(S.clip) / sizeof(S.clip[0]))) { snprintf(S.clip_err, sizeof(S.clip_err), "too many audio parts"); return; }
     char e[120];
     int n = 0;
     float *pcm = audio_decode_wav(wav, len, &n, e, sizeof(e));
     if (!pcm || n <= 0) {
-        snprintf(S.clip_err, sizeof(S.clip_err), "audio part %d: %s", S.n_clips + 1, pcm ? "no samples" : e);
+        snprintf(S.clip_err, sizeof(S.clip_err), "audio part %d: %s", media_count(MEDIA_AUDIO) + 1, pcm ? "no samples" : e);
         free(pcm);
         return;
     }
-    S.clip[S.n_clips].pcm = pcm;
-    S.clip[S.n_clips].n = n;
-    S.clip[S.n_clips].ntok = audio_n_tokens(n);
-    S.n_clips++;
+    struct Media *it = media_add(MEDIA_AUDIO);
+    it->pcm = pcm;
+    it->n = n;
+    it->ntok = audio_n_tokens(n);
 }
 
 /* an OpenAI input_audio part: {"data": base64 WAV, "format": "wav"} */
 static void audio_part(Buf *b, const Json *in) {
-    buf_add(b, "<|audio|>", -1);
+    buf_add(b, audio_markup(S.omni), -1);
     if (!t_collect) return;
     const char *fmt = json_str(json_get(in, "format"), "wav");
     const Json *d = json_get(in, "data");
@@ -390,42 +413,142 @@ static void audio_part(Buf *b, const Json *in) {
     free(wav);
 }
 
-static int has_audio_parts(const Json *messages) {
-    for (const Json *m = messages ? messages->child : NULL; m; m = m->next) {
-        const Json *c = json_get(m, "content");
-        for (const Json *it = c && c->t == J_ARR ? c->child : NULL; it; it = it->next)
-            if (it->t == J_OBJ && !strcmp(json_str(json_get(it, "type"), ""), "input_audio")) return 1;
+/* a picture as a data URL (base64 PNG or JPEG), 0 with S.clip_err */
+static int read_data_picture(const Json *j, Image *im, const char *what, int k) {
+    const char *url = j && j->t == J_STR ? j->s : NULL;
+    const char *comma = url ? strchr(url, ',') : NULL;
+    if (!url || strncmp(url, "data:", 5) || !comma || !strstr(url, ";base64")) {
+        snprintf(S.clip_err, sizeof(S.clip_err), "%s %d: a picture is a data URL, \"data:image/jpeg;base64,...\"", what, k);
+        return 0;
     }
-    return 0;
+    size_t len = 0;
+    unsigned char *d = b64_decode(comma + 1, j->len - (int)(comma + 1 - url), &len);
+    char e[120];
+    const int ok = image_decode(d, len, im, e, sizeof(e));
+    free(d);
+    if (!ok) snprintf(S.clip_err, sizeof(S.clip_err), "%s %d: %s", what, k, e);
+    return ok;
 }
 
-/* under the lock: from here render_content and toks_text collect the request's audio */
-static void audio_begin(void) {
+/* an OpenAI image_url part: {"url": "data:image/png;base64,..."}, or the URL itself */
+static void image_part(Buf *b, const Json *iu) {
+    buf_add(b, "<|vision_start|><|image|><|vision_end|>", -1);
+    if (!t_collect || S.clip_err[0]) return;
+    const int k = media_count(MEDIA_PICTURE) + 1;
+    Image im;
+    if (!read_data_picture(iu && iu->t == J_OBJ ? json_get(iu, "url") : iu, &im, "picture", k)) return;
+    const int nt = vision_tokens(S.cfg.vision, im.w, im.h, 0);
+    if (!nt) {
+        image_free(&im);
+        snprintf(S.clip_err, sizeof(S.clip_err), "picture %d is longer than 200 times its width", k);
+        return;
+    }
+    struct Media *it = media_add(MEDIA_PICTURE);
+    it->a = im;
+    it->ntok = nt;
+}
+
+/* a video part, {"type": "video", "frames": [pictures as data URLs], "fps": their rate}: its frames
+ * sampled as the video processor does, in pairs, each after its time (as in decide.c) */
+static void video_part(Buf *b, const Json *v) {
+    const Json *fr = json_get(v, "frames"), *fj = json_get(v, "fps");
+    if (!fr || fr->t != J_ARR || !fr->n || !fj || fj->t != J_NUM || !(fj->num > 0) || !isfinite(fj->num)) {
+        buf_add(b, "<|vision_start|><|video|><|vision_end|>", -1);
+        if (t_collect && !S.clip_err[0])
+            snprintf(S.clip_err, sizeof(S.clip_err), "a video part is {\"type\": \"video\", \"frames\": [its frames as data URLs], \"fps\": their rate}");
+        return;
+    }
+    const int total = fr->n;
+    const Json **all = (const Json **)malloc(sizeof(Json *) * (size_t)total);
+    int i = 0;
+    for (const Json *f = fr->child; f; f = f->next) all[i++] = f;
+    int *idx = (int *)malloc(sizeof(int) * (size_t)(total + 1));
+    const int num = vision_video_pick(total, fj->num, CHAT_MAX_FRAMES, idx), k = media_count(MEDIA_PAIR) + 1;
+    int w0 = 0, h0 = 0, rw = 0, rh = 0;
+    buf_add(b, "<|vision_start|>", -1);
+    for (int g = 0; g < (num + 1) / 2; g++) {
+        char when[48];
+        vision_pair_time(idx, g, fj->num, 0, when, sizeof(when));
+        buf_add(b, when, -1);
+        buf_add(b, "<|vision_start|><|video|><|vision_end|>", -1);
+        if (!t_collect || S.clip_err[0]) continue;
+        Image a, c;
+        if (!read_data_picture(all[idx[2 * g]], &a, "video frame", idx[2 * g] + 1)) continue;
+        if (2 * g + 1 < num) {
+            if (!read_data_picture(all[idx[2 * g + 1]], &c, "video frame", idx[2 * g + 1] + 1)) { image_free(&a); continue; }
+        } else {   /* an odd count: the last frame twice */
+            c = a;
+            c.rgb = (uint8_t *)malloc((size_t)a.w * a.h * 3);
+            memcpy(c.rgb, a.rgb, (size_t)a.w * a.h * 3);
+        }
+        if (!w0) {
+            w0 = a.w;
+            h0 = a.h;
+            if (!vision_video_size(num, w0, h0, &rw, &rh)) snprintf(S.clip_err, sizeof(S.clip_err), "video %d is longer than 200 times its width", k);
+        }
+        if (!S.clip_err[0] && (a.w != w0 || a.h != h0 || c.w != w0 || c.h != h0))
+            snprintf(S.clip_err, sizeof(S.clip_err), "video %d: its frames are not all %d x %d", k, w0, h0);
+        if (S.clip_err[0]) { image_free(&a); image_free(&c); continue; }
+        struct Media *it = media_add(MEDIA_PAIR);
+        it->a = a;
+        it->b = c;
+        it->rw = rw;
+        it->rh = rh;
+        it->ntok = rw / 32 * (rh / 32);
+    }
+    buf_add(b, "<|vision_end|>", -1);
+    free(all);
+    free(idx);
+}
+
+/* the request's media parts: 1 clips, 2 pictures or videos */
+static int has_media_parts(const Json *messages) {
+    int has = 0;
+    for (const Json *m = messages ? messages->child : NULL; m; m = m->next) {
+        const Json *c = json_get(m, "content");
+        for (const Json *it = c && c->t == J_ARR ? c->child : NULL; it; it = it->next) {
+            const char *type = it->t == J_OBJ ? json_str(json_get(it, "type"), "") : "";
+            has |= !strcmp(type, "input_audio") ? 1 : !strcmp(type, "image_url") || !strcmp(type, "video") ? 2 : 0;
+        }
+    }
+    return has;
+}
+
+/* under the lock: from here render_content and toks_text collect the request's media */
+static void media_begin(void) {
     t_collect = 1;
     S.n_clips = S.clip_used = S.clip_ids = 0;
     S.clip_err[0] = 0;
 }
 
-/* the embeddings of the collected clips, in token order; 0 with err on a mismatch */
-static int audio_encode(char *err, int errlen) {
-    if (S.clip_used != S.n_clips) { snprintf(err, (size_t)errlen, "%d audio parts but %d <|audio|> placeholders", S.n_clips, S.clip_used); return 0; }
+/* the embeddings of the collected media, in token order; 0 with err on a mismatch */
+static int media_encode(char *err, int errlen) {
+    if (S.clip_used != S.n_clips) { snprintf(err, (size_t)errlen, "%d media parts but %d placeholders", S.n_clips, S.clip_used); return 0; }
     const int D = S.m->dim;
     S.emb = (float *)malloc(sizeof(float) * (size_t)(S.clip_ids ? S.clip_ids : 1) * D);
     int off = 0;
     for (int i = 0; i < S.n_clips; i++) {
+        const struct Media *it = &S.clip[i];
         int n = 0;
-        float *e = audio_embed(S.cfg.audio, S.clip[i].pcm, S.clip[i].n, &n);
-        if (n != S.clip[i].ntok) { free(e); snprintf(err, (size_t)errlen, "audio part %d: encoding failed", i + 1); return 0; }
-        memcpy(S.emb + (size_t)off * D, e, sizeof(float) * (size_t)n * D);
+        char e[120] = "";
+        float *x = it->kind == MEDIA_AUDIO ? audio_embed(S.cfg.audio, it->pcm, it->n, &n)
+                   : it->kind == MEDIA_PICTURE ? vision_embed(S.cfg.vision, &it->a, 0, &n, e, sizeof(e))
+                   : vision_embed_pair(S.cfg.vision, &it->a, &it->b, it->rw, it->rh, &n);
+        if (n != it->ntok) { free(x); snprintf(err, (size_t)errlen, "media part %d: encoding failed%s%s", i + 1, e[0] ? ": " : "", e); return 0; }
+        memcpy(S.emb + (size_t)off * D, x, sizeof(float) * (size_t)n * D);
         off += n;
-        free(e);
+        free(x);
     }
     ctx_set_embeds(S.ctx, S.emb, S.clip_ids);
     return 1;
 }
 
-static void audio_end(void) {
-    for (int i = 0; i < S.n_clips; i++) free(S.clip[i].pcm);
+static void media_end(void) {
+    for (int i = 0; i < S.n_clips; i++) {
+        free(S.clip[i].pcm);
+        image_free(&S.clip[i].a);
+        image_free(&S.clip[i].b);
+    }
     S.n_clips = S.clip_used = S.clip_ids = 0;
     t_collect = 0;
     S.clip_err[0] = 0;
@@ -458,6 +581,8 @@ static void render_content(Buf *b, const Json *c) {
             if (type && !strcmp(type, "image")) buf_add(b, S.qwen ? "<|vision_start|><|image_pad|><|vision_end|>" : S.lfm3 ? "<|vision_start|><|image|><|vision_end|>" : "<image>", -1);
             else if (type && !strcmp(type, "text")) buf_add(b, json_str(json_get(it, "text"), ""), -1);
             else if (type && !strcmp(type, "input_audio")) audio_part(b, json_get(it, "input_audio"));
+            else if (type && !strcmp(type, "image_url")) image_part(b, json_get(it, "image_url"));
+            else if (type && !strcmp(type, "video")) video_part(b, it);
             else json_write(b, it);
         }
         return;
@@ -1322,8 +1447,8 @@ static int render_chat(const Json *messages, const Json *tools, int preserve_thi
     (*bounds)[nb++] = out->n;
     /* after audio, or with the reasoning off for a template without reasoning blocks, the plain
      * generation prompt of LFM3-Audio's template (after audio the model may open <think> itself) */
-    const char *gp = t_voice ? "<|im_start|>assistant\n<|mixed_start|>"
-                     : t_collect && S.n_clips ? "<|im_start|>assistant\n"
+    const char *gp = t_voice ? (S.omni ? "<|im_start|>assistant\n<think></think><|mixed_start|>" : "<|im_start|>assistant\n<|mixed_start|>")
+                     : S.omni || (t_collect && S.n_clips) ? plain_prompt(S.omni)
                      : think ? "<|im_start|>assistant\n<think>"
                      : S.reasons ? think_off_prompt(S.lfm3) : "<|im_start|>assistant\n";
     toks_text(out, gp, -1);
@@ -1679,6 +1804,17 @@ int template_reasons(const Model *m) {
     const char *tpl = gguf_get_str(&m->gguf, "tokenizer.chat_template", &tl);
     return !tpl || find_in(tpl, (int)tl, "enable_thinking") != NULL;
 }
+
+int template_omni(const Model *m) {
+    if (strcmp(m->arch, "lfm3") || m->decision) return 0;
+    uint64_t tl;
+    const char *tpl = gguf_get_str(&m->gguf, "tokenizer.chat_template", &tl);
+    return tpl && find_in(tpl, (int)tl, "<|vision_start|><|audio|><|vision_end|>") != NULL;
+}
+
+const char *audio_markup(int omni) { return omni ? "<|vision_start|><|audio|><|vision_end|>" : "<|audio|>"; }
+
+const char *plain_prompt(int omni) { return omni ? "<|im_start|>assistant\n<think></think>" : "<|im_start|>assistant\n"; }
 
 /* Closing with a sentence (the budget-forcing one from Qwen3) or with a bare </think> measured the
  * same on MATH; the sentence gives the answer a cleaner start. */
@@ -2053,7 +2189,7 @@ static void generate_voice(Gen *g, float *lg, const Toks *prompt) {
     for (int i = from; i < prompt->n; i++)
         if (prompt->v[i] >= 0) sampler_accept(&smp, prompt->v[i]);
     Speech *sp = S.cfg.speech;
-    SpeechParams spp = speech_defaults();
+    SpeechParams spp = speech_params(sp);
     uint64_t rng = S.rng = S.rng * 6364136223846793005ull + 1442695040888963407ull;
     float *pcm = (float *)malloc(sizeof(float) * 2 * SPEECH_FRAME);
     float *row = (float *)malloc(sizeof(float) * (size_t)S.m->dim);
@@ -2250,6 +2386,7 @@ static int request_think_asked(const Json *body) {
     const char *effort = json_str(json_get(body, "reasoning_effort"), NULL);
     if (!effort) effort = json_str(json_get(json_get(body, "reasoning"), "effort"), NULL);
     int budget;
+    if (S.omni) return THINK_OFF;   /* LFM3-Omni does not reason */
     if (effort && think_parse(effort, &budget)) return budget;
     return S.cfg.think_budget;
 }
@@ -2331,15 +2468,16 @@ static void handle_chat(Conn *c, const Json *body) {
         return;
     }
     t_voice = voice;
-    const int audio = has_audio_parts(messages);
-    if (audio && !S.cfg.audio) {
-        send_error(c, 400, "invalid_request_error", "this model takes no audio (it needs LFM3-Audio and its mmproj file)");
+    const int media = has_media_parts(messages);
+    if (((media & 1) && !S.cfg.audio) || ((media & 2) && !S.cfg.vision)) {
+        send_error(c, 400, "invalid_request_error", media & 1 && !S.cfg.audio ? "this model takes no audio (it needs LFM3-Audio or LFM3-Omni and its mmproj file)"
+                                                                             : "this model reads no pictures or videos (it needs LFM3-Omni and its mmproj file)");
         gen_free(&g);
         return;
     }
-    if (audio) { /* the clips are decoded while rendering and encoded with the model's threads: one request at a time */
+    if (media) { /* the media are decoded while rendering and encoded with the model's threads: one request at a time */
         lock_acquire(S.lock);
-        audio_begin();
+        media_begin();
     }
     Toks t = { 0 };
     int *bounds = NULL, nb = 0;
@@ -2354,26 +2492,32 @@ static void handle_chat(Conn *c, const Json *body) {
             snprintf(err, sizeof(err), "the conversation (%d tokens) exceeds the context size (%d tokens)", t.n, ctx_n_ctx(S.ctx));
             send_error(c, 400, "exceed_context_size_error", err);
         } else send_error(c, 400, "invalid_request_error", err[0] ? err : "cannot render the conversation");
-        if (audio) { audio_end(); lock_release(S.lock); }
+        if (media) { media_end(); lock_release(S.lock); }
         free(t.v); free(bounds); gen_free(&g);
         return;
     }
     g.n_prompt = t.n;
-    if (audio || voice) {
+    const char *dump = getenv("PITHOS_PROMPT_DUMP");   /* the prompt's token ids, -1 for each embedding */
+    FILE *df = dump ? fopen(dump, "w") : NULL;
+    if (df) {
+        for (int i = 0; i < t.n; i++) fprintf(df, "%d%c", t.v[i] < 0 ? -1 : t.v[i], i + 1 < t.n ? ' ' : '\n');
+        fclose(df);
+    }
+    if (media || voice) {
         g.state = ST_CONTENT;
         g.skip_ws = 1;
     }
-    if (!audio) lock_acquire(S.lock);
+    if (!media) lock_acquire(S.lock);
     S.busy = 1;
-    if (audio && !audio_encode(err, sizeof(err))) {
+    if (media && !media_encode(err, sizeof(err))) {
         send_error(c, 400, "invalid_request_error", err);
-        audio_end();
+        media_end();
         S.busy = 0;
         lock_release(S.lock);
         free(t.v); free(bounds); gen_free(&g);
         return;
     }
-    if (audio || voice || !json_bool(json_get(body, "cache_prompt"), 1)) pcache_clear(S.pc);
+    if (media || voice || !json_bool(json_get(body, "cache_prompt"), 1)) pcache_clear(S.pc);
     if (voice) ctx_need_hidden(S.ctx, 1);
     if (g.stream) send_head(c, 200, "text/event-stream; charset=utf-8", -1);
     pcache_shared(S.pc, first_user);
@@ -2397,9 +2541,9 @@ static void handle_chat(Conn *c, const Json *body) {
     log_request("chat", &g);
 
     if (voice) ctx_need_hidden(S.ctx, 0);
-    if (audio || voice) {   /* the state holds this request's audio: nothing to keep */
+    if (media || voice) {   /* the state holds this request's media: nothing to keep */
         pcache_clear(S.pc);
-        if (audio) audio_end();
+        if (media) media_end();
     } else if (lg) {
         /* rewrite the answer as the template renders past turns, then persist the session */
         double t0 = time_sec();
@@ -2511,6 +2655,12 @@ static void handle_props(Conn *c) {
     /* a decision model (d1) answers /v1/systemone only, pictures with its vision projector */
     buf_printf(&b, "\"decision\":%s,\"modalities\":{\"vision\":%s,\"audio\":%s,\"speech\":%s},", S.m->decision ? "true" : "false",
                S.cfg.vision ? "true" : "false", S.cfg.audio ? "true" : "false", S.cfg.speech ? "true" : "false");
+    /* the languages of its own spoken answers: LFM3-Audio's spoken chat is English only, LFM3-Omni speaks
+     * the speech languages of its model card */
+    if (S.cfg.speech)
+        buf_add(&b, S.omni ? "\"voice_languages\":[\"ar\",\"da\",\"de\",\"el\",\"en\",\"es\",\"fi\",\"fr\",\"he\",\"it\",\"ja\",\"ko\",\"nl\",\"pl\","
+                                 "\"pt\",\"sv\",\"tr\",\"zh\"],"
+                             : "\"voice_languages\":[\"en\"],", -1);
     buf_add(&b, "\"system_info\":", -1);
     buf_json_str(&b, S.cfg.info ? S.cfg.info : "", -1);
     buf_printf(&b, ",\"default_generation_settings\":{\"n_ctx\":%d,\"params\":{\"temperature\":%g,\"top_k\":%d,"
@@ -2788,12 +2938,12 @@ static void handle_speech(Conn *c, const Json *body) {
         }
     }
     const char *voice = json_str(json_get(body, "voice"), "female");
-    SpeechParams sp = speech_defaults();
+    SpeechParams sp = speech_params(S.cfg.speech);
     const Json *v = json_get(body, "temperature");
     if (v && v->t == J_NUM) sp.temp = (float)v->num;
     v = json_get(body, "seed");
     uint64_t rng = v && v->t == J_NUM ? (uint64_t)v->num * 0x9E3779B97F4A7C15ull | 1 : 0;
-    char *prompt = speech_prompt(input, json_str(json_get(body, "language"), "en"), strcmp(voice, "male") ? "female" : "male");
+    char *prompt = speech_prompt(input, json_str(json_get(body, "language"), "en"), strcmp(voice, "male") ? "female" : "male", S.omni);
     Gen g;
     begin_gen(&g, c, 0);
     lock_acquire(S.lock);
@@ -2936,7 +3086,7 @@ static void transcribe(Conn *c, const unsigned char *wav, size_t wav_len, const 
     g.skip_ws = 1;
     lock_acquire(S.lock);
     S.busy = 1;
-    audio_begin();
+    media_begin();
     add_clip(wav, wav_len);
     char err[200] = "";
     Toks t = { 0 };
@@ -2947,18 +3097,23 @@ static void transcribe(Conn *c, const unsigned char *wav, size_t wav_len, const 
     else if (!heard) buf_add(&g.content, "", 0);   /* no speech: an empty transcription, not made-up words */
     else {
         char sys[200];
-        if (translate && lang[0]) snprintf(sys, sizeof(sys), "Translate the following speech from %s to English in text form.", language_name(lang));
+        if (translate && S.omni)   /* LFM3-Omni's model card */
+            snprintf(sys, sizeof(sys), "Please translate the following spoken %s into English text.", lang[0] ? language_name(lang) : "audio");
+        else if (translate && lang[0]) snprintf(sys, sizeof(sys), "Translate the following speech from %s to English in text form.", language_name(lang));
         else if (translate) snprintf(sys, sizeof(sys), "Translate the following speech to English in text form.");
         else if (lang[0]) snprintf(sys, sizeof(sys), "Perform ASR in %s.", language_name(lang));
         else snprintf(sys, sizeof(sys), "Perform ASR.");
         Buf p = { 0 };
         buf_add(&p, "<|startoftext|><|im_start|>system\n", -1);
         buf_add(&p, sys, -1);
-        buf_add(&p, "<|im_end|>\n<|im_start|>user\n<|audio|><|im_end|>\n<|im_start|>assistant\n", -1);
+        buf_add(&p, "<|im_end|>\n<|im_start|>user\n", -1);
+        buf_add(&p, audio_markup(S.omni), -1);
+        buf_add(&p, "<|im_end|>\n", -1);
+        buf_add(&p, plain_prompt(S.omni), -1);
         toks_text(&t, p.s, p.n);
         buf_free(&p);
         if (t.n >= ctx_n_ctx(S.ctx)) snprintf(err, sizeof(err), "the audio (%d tokens) exceeds the context size (%d tokens)", t.n, ctx_n_ctx(S.ctx));
-        else if (audio_encode(err, sizeof(err))) {
+        else if (media_encode(err, sizeof(err))) {
             pcache_clear(S.pc);
             g.n_prompt = t.n;
             lg = prefill(&g, &t, NULL, 0);
@@ -2988,7 +3143,7 @@ static void transcribe(Conn *c, const unsigned char *wav, size_t wav_len, const 
     conn_close(c);
     if (!err[0]) log_request(translate ? "translation" : "transcription", &g);
     pcache_clear(S.pc);
-    audio_end();
+    media_end();
     S.busy = 0;
     lock_release(S.lock);
     gen_free(&g);
@@ -3116,10 +3271,13 @@ void server_attach(const ServerConfig *cfg, Model *m, Context *ctx, Tokenizer *t
     S.t_text_end = tok_find(tk, "<|text_end|>");
     S.t_mixed_start = tok_find(tk, "<|mixed_start|>");
     S.t_audio_start = tok_find(tk, "<|audio_start|>");
+    S.t_image = tok_find(tk, "<|image|>");
+    S.t_video = tok_find(tk, "<|video|>");
     S.lfm3 = chat_family(m) == CHAT_LFM3;
     S.qwen = CHAT_IS_QWEN(chat_family(m));
     S.qwen4 = chat_family(m) == CHAT_QWEN4;
     S.reasons = template_reasons(m);
+    S.omni = template_omni(m);
     S.t_tc_start = tok_find(tk, S.lfm3 || S.qwen ? "<tool_call>" : "<|tool_call_start|>");
     S.t_tc_end = tok_find(tk, S.lfm3 || S.qwen ? "</tool_call>" : "<|tool_call_end|>");
     S.ik = chat_family(m) == CHAT_INKLING;

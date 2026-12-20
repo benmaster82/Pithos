@@ -35,6 +35,7 @@ struct Vision {
     Context *c;
     ThreadPool *pool;
     int D, nh, nkv, hd, ff, lm_dim, n_layer, patch;
+    double min_px, max_px;      /* the processor's pixel range (clip.vision.image_min / max_pixels) */
     Mat patch_w;                /* [D][3 * patch * patch], F32: the two temporal halves summed */
     Mat patch_t;                /* [D][2][3 * patch * patch], F32: the halves side by side, for frame pairs */
     const float *emb_norm, *pn_w, *pn_b, *mm0_b, *mm2_b;
@@ -74,6 +75,8 @@ Vision *vision_load(const char *mmproj, ThreadPool *pool, int lm_dim, char *err,
     v->patch = (int)gguf_get_int(g, "clip.vision.patch_size", 16);
     v->n_layer = (int)gguf_get_int(g, "clip.vision.block_count", 0);
     v->lm_dim = lm_dim;
+    v->min_px = (double)gguf_get_int(g, "clip.vision.image_min_pixels", 65536);
+    v->max_px = (double)gguf_get_int(g, "clip.vision.image_max_pixels", 16777216);
     int ok = v->n_layer > 0 && v->n_layer <= MAX_VLAYER && v->patch == 16 && v->hd == 64 && v->nh % v->nkv == 0;
     if (!ok) snprintf(err, errlen, "%s: a vision encoder of an unexpected shape", mmproj);
     char nm[96];
@@ -170,14 +173,14 @@ void vision_free(Vision *v) {
 
 /* ------------------------------------------------------------------ the processor */
 
-int vision_size(int w, int h, int max_pixels, int *rw, int *rh) {
+int vision_size(const Vision *v, int w, int h, int max_pixels, int *rw, int *rh) {
     if (max_pixels > 0 && (int64_t)w * h > max_pixels) {   /* media.cap_pixels */
         const double scale = sqrt((double)max_pixels / ((double)w * h));
         w = (int)(w * scale) > 1 ? (int)(w * scale) : 1;
         h = (int)(h * scale) > 1 ? (int)(h * scale) : 1;
     }
     const int f = 32;
-    const double mn = 65536, mx = 16777216;
+    const double mn = v->min_px, mx = v->max_px;
     if ((w > h ? (double)w / h : (double)h / w) > 200) return 0;
     int hb = (int)nearbyint((double)h / f) * f, wb = (int)nearbyint((double)w / f) * f;   /* round half to even */
     if ((double)hb * wb > mx) {
@@ -192,6 +195,34 @@ int vision_size(int w, int h, int max_pixels, int *rw, int *rh) {
     *rw = wb;
     *rh = hb;
     return 1;
+}
+
+int vision_tokens(const Vision *v, int w, int h, int max_pixels) {
+    int rw, rh;
+    return vision_size(v, w, h, max_pixels, &rw, &rh) ? rw / 32 * (rh / 32) : 0;
+}
+
+int vision_video_pick(int total, double fps, int max_frames, int *idx) {
+    int num = (int)(total / fps * 2.0);
+    if (num < 4) num = 4;
+    if (num > max_frames) num = max_frames;
+    if (num > total) num = total;
+    for (int i = 0; i < num; i++)   /* np.linspace(0, total - 1, num).round() */
+        idx[i] = i == num - 1 ? total - 1 : (int)nearbyint(i * ((double)(total - 1) / (num > 1 ? num - 1 : 1)));
+    if (num & 1) idx[num] = idx[num - 1];
+    return num;
+}
+
+void vision_pair_time(const int *idx, int pair, double fps, int averaged, char *s, int n) {
+    const int a = idx[2 * pair], b = idx[2 * pair + 1];
+    const double t = averaged ? (a / fps + b / fps) / 2 : (a + b) / (2 * fps);
+    /* Python's format(t, ".1f"): the nearest tenth, a tie (exact in binary) to even */
+    const double p = 10 * t, e = fma(10, t, -p);   /* 10 t exactly: p + e */
+    long long k = (long long)floor(p);
+    double d = p - ((double)k + 0.5);
+    if (d == 0) d = e;
+    if (d > 0 || (d == 0 && (k & 1))) k++;
+    snprintf(s, (size_t)n, "<%lld.%d seconds>", k / 10, (int)(k % 10));
 }
 
 int vision_video_size(int frames, int w, int h, int *rw, int *rh) {
@@ -384,7 +415,7 @@ float *vision_embed(Vision *v, const Image *im, int max_pixels, int *n_tokens, c
     const double t_start = time_sec();
     t_mm = t_att = 0;
     int rw, rh;
-    if (!vision_size(im->w, im->h, max_pixels, &rw, &rh)) { snprintf(err, errlen, "a picture longer than 200 times its width"); return NULL; }
+    if (!vision_size(v, im->w, im->h, max_pixels, &rw, &rh)) { snprintf(err, errlen, "a picture longer than 200 times its width"); return NULL; }
     /* the processor: capped (PIL), resized to the grid (torchvision) */
     Image capped = *im, sized = *im;
     int own_capped = 0, own_sized = 0;

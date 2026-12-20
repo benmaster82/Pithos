@@ -58,6 +58,17 @@ SpeechParams speech_defaults(void) {
     return p;
 }
 
+SpeechParams speech_params(const Speech *s) {
+    SpeechParams p = speech_defaults();
+    const GGUF *g = &s->depth.gguf;
+    if (!gguf_find(g, "clip.gen.audio.sampling.temp")) return p;
+    p.temp = (float)gguf_get_float(g, "clip.gen.audio.sampling.temp", p.temp);
+    p.top_k = (int)gguf_get_int(g, "clip.gen.audio.sampling.top_k", 0);   /* none named: no top-k */
+    p.repeat_penalty = (float)gguf_get_float(g, "clip.gen.audio.sampling.penalty_repeat", 1.0);
+    p.repeat_last_n = (int)gguf_get_int(g, "clip.gen.audio.sampling.penalty_last_n", 64);
+    return p;
+}
+
 void speech_free(Speech *s) {
     if (!s) return;
     speech_decode_wait(s);
@@ -521,13 +532,14 @@ static const char *speech_language(const char *code) {
     return code;
 }
 
-char *speech_prompt(const char *text, const char *language, const char *voice) {
+char *speech_prompt(const char *text, const char *language, const char *voice, int omni) {
     static const char *const fmt = "<|startoftext|><|im_start|>system\nPerform TTS in %s using a %s voice.<|im_end|>\n"
-                                   "<|im_start|>user\n%s<|im_end|>\n<|im_start|>assistant\n<|audio_start|>";
+                                   "<|im_start|>user\n%s<|im_end|>\n<|im_start|>assistant\n%s<|audio_start|>";
     const char *lang = speech_language(language && *language ? language : "en");
     const char *v = voice && !strcmp(voice, "male") ? "male" : "female";
-    const size_t len = strlen(fmt) + strlen(lang) + strlen(v) + strlen(text) + 1;
+    const char *open = omni ? "<think></think>" : "";   /* LFM3-Omni's turns open with an empty reasoning block */
+    const size_t len = strlen(fmt) + strlen(lang) + strlen(v) + strlen(text) + strlen(open) + 1;
     char *p = (char *)malloc(len);
-    snprintf(p, len, fmt, lang, v, text);
+    snprintf(p, len, fmt, lang, v, text, open);
     return p;
 }

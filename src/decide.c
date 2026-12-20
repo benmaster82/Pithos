@@ -1282,18 +1282,6 @@ static void add_clip_markup(Buf *o, int nt) {
     buf_add(o, "<|vision_end|>", -1);
 }
 
-/* a frame's time, as Python's format(t, ".1f") writes it: the nearest tenth, a tie (exact in binary) to even */
-static void put_tenths(Buf *o, double t) {
-    const double p = 10 * t, e = fma(10, t, -p);   /* 10 t exactly: p + e */
-    long long k = (long long)floor(p);
-    double d = p - ((double)k + 0.5);
-    if (d == 0) d = e;
-    if (d > 0 || (d == 0 && (k & 1))) k++;
-    char s[48];
-    snprintf(s, sizeof(s), "%lld.%d", k / 10, (int)(k % 10));
-    buf_add(o, s, -1);
-}
-
 #define VIDEO_HELP "a video is {\"type\": \"video\", \"frames\": [its frames as pictures: \"data:image/jpeg;base64,...\"], \"fps\": their rate}"
 
 /* one video of the request (video_processing_lfm3_vl.py, processing_lfm3_omni.py): its frames sampled at
@@ -1310,17 +1298,11 @@ static float *read_video(Vision *vis, int D, const Json *j, int allow_paths, int
     }
     const double fps = fj->num;
     const int total = fr->n;
-    int num = (int)(total / fps * 2.0);
-    if (num < 4) num = 4;
-    if (num > max_frames) num = max_frames;
-    if (num > total) num = total;
     const Json **all = (const Json **)malloc(sizeof(Json *) * (size_t)total);
     int i = 0;
     for (const Json *f = fr->child; f; f = f->next) all[i++] = f;
-    int *idx = (int *)malloc(sizeof(int) * (size_t)(num + 1));
-    for (i = 0; i < num; i++)   /* np.linspace(0, total - 1, num).round() */
-        idx[i] = i == num - 1 ? total - 1 : (int)nearbyint(i * ((double)(total - 1) / (num > 1 ? num - 1 : 1)));
-    if (num & 1) idx[num] = idx[num - 1];
+    int *idx = (int *)malloc(sizeof(int) * (size_t)(total + 1));
+    const int num = vision_video_pick(total, fps, max_frames, idx);
     const int groups = (num + 1) / 2;
     float *emb = NULL;
     int n_emb = 0, rw = 0, rh = 0, w0 = 0, h0 = 0, ok = 1;
@@ -1357,10 +1339,10 @@ static float *read_video(Vision *vis, int D, const Json *j, int allow_paths, int
         memcpy(emb + (size_t)n_emb * D, x, sizeof(float) * (size_t)n * D);
         n_emb += n;
         free(x);
-        const double t = old ? (idx[2 * g] / fps + idx[2 * g + 1] / fps) / 2 : (idx[2 * g] + idx[2 * g + 1]) / (2 * fps);
-        buf_add(o, "<", 1);
-        put_tenths(o, t);
-        buf_add(o, " seconds><|vision_start|>", -1);
+        char when[48];
+        vision_pair_time(idx, g, fps, old, when, sizeof(when));
+        buf_add(o, when, -1);
+        buf_add(o, "<|vision_start|>", -1);
         for (int k = 0; k < n; k++) buf_add(o, "<|video|>", -1);
         buf_add(o, "<|vision_end|>", -1);
     }

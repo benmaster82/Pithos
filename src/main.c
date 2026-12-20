@@ -37,7 +37,9 @@
 typedef struct {
     const char *model, *prompt, *system, *kernels, *tokenize, *ppl, *decide;
     int set_size;                   /* --set-size: questions read together after a state (d1) */
-    const char *audio, *mmproj;     /* --audio WAV and its LFM3-Audio projector */
+    const char *audio, *mmproj;     /* --audio WAV and its LFM3-Audio / LFM3-Omni projector */
+    const char *image[8];           /* --image: pictures (LFM3-Omni) */
+    int n_image;
     const char *tts, *tts_voice, *tts_lang, *out;   /* --tts TEXT spoken into -o WAV */
     float tts_temp;
     int tts_temp_set;
@@ -230,13 +232,15 @@ static void usage(void) {
         "  -p, --prompt TEXT       single prompt (chat template applied), then exit\n"
         "  -f, --file PATH         read the prompt from a file\n"
         "  -s, --system TEXT       system prompt\n"
-        "      --audio FILE        a WAV file the model hears before the prompt (LFM3-Audio), e.g. with\n"
-        "                          -s \"Perform ASR in English.\" for a transcription\n"
+        "      --audio FILE        a WAV file the model hears before the prompt (LFM3-Audio, LFM3-Omni),\n"
+        "                          e.g. with -s \"Perform ASR in English.\" for a transcription\n"
+        "      --image FILE        a PNG or JPEG picture the model sees before the prompt (LFM3-Omni);\n"
+        "                          up to 8, in order, before the --audio clip\n"
         "      --mmproj FILE       the audio or vision projector (default: the mmproj-*.gguf next to the model)\n"
-        "      --tts TEXT          speak TEXT into a WAV file (LFM3-Audio), see -o, --tts-voice, --tts-lang\n"
+        "      --tts TEXT          speak TEXT into a WAV file (LFM3-Audio, LFM3-Omni), see -o, --tts-voice, --tts-lang\n"
         "      --tts-voice V       female (default) or male\n"
         "      --tts-lang L        language of the speech: en (default), it, fr, de, es, pt, ... (ISO code)\n"
-        "      --tts-temp F        temperature of the speech codes (default 1.0, model card)\n"
+        "      --tts-temp F        temperature of the speech codes (default: the projector's, 1.0 LFM3-Audio, 0.4 LFM3-Omni)\n"
         "  -o, --output FILE       the WAV file of --tts (default speech.wav)\n"
         "  -i, --interactive       interactive chat (default when no prompt is given)\n"
         "      --raw               no chat template: plain text completion of the prompt\n"
@@ -431,6 +435,11 @@ static int parse_args(int argc, char **argv, Args *a) {
         if (!strcmp(s, "-m") || !strcmp(s, "--model")) a->model = NEXT();
         else if (!strcmp(s, "-p") || !strcmp(s, "--prompt")) a->prompt = NEXT();
         else if (!strcmp(s, "--audio")) a->audio = NEXT();
+        else if (!strcmp(s, "--image")) {
+            const char *f = NEXT();
+            if (a->n_image < 8) a->image[a->n_image++] = f;
+            else { fprintf(stderr, "error: at most 8 --image\n"); exit(1); }
+        }
         else if (!strcmp(s, "--mmproj")) a->mmproj = NEXT();
         else if (!strcmp(s, "--tts")) a->tts = NEXT();
         else if (!strcmp(s, "--tts-voice")) a->tts_voice = NEXT();
@@ -582,8 +591,10 @@ typedef struct {
     Args *a;
     int tok_im_end, tok_eot, tok_think_end, tok_think_start;
     int ik, tok_ik_think, tok_ik_text;  /* Inkling 2: its reasoning and text blocks */
-    float *audio_emb;           /* [n_audio][dim] embeddings of --audio, fed in place of <|audio|> */
+    float *audio_emb;           /* [n_audio][dim] embeddings of --image and --audio, fed for their placeholders */
     int n_audio, tok_audio, audio_pending;
+    int n_ph, ph_used, ph_off, ph_tok[9], ph_n[9];   /* the placeholders in prompt order: token, embeddings */
+    Str markup;                 /* their markup, at the head of the first message */
     double t_prompt, t_gen;
     int n_prompt, n_gen;
 } Engine;
@@ -601,17 +612,20 @@ static int feed(Engine *e, const int *ids, int n) {
 static int feed_text(Engine *e, const char *text) {
     int n;
     int *ids = encode(e->tk, text, &n);
-    /* the audio placeholder stands for its embeddings: token ids -1, -2... (ctx_set_embeds) */
-    for (int i = 0; i < n && e->n_audio; i++) {
-        if (ids[i] != e->tok_audio) continue;
-        int *x = (int *)malloc(sizeof(int) * (size_t)(n - 1 + e->n_audio));
+    /* each placeholder stands for its embeddings: token ids -1, -2... (ctx_set_embeds), in order */
+    for (int i = 0; i < n && e->ph_used < e->n_ph; i++) {
+        if (ids[i] != e->ph_tok[e->ph_used]) continue;
+        const int cnt = e->ph_n[e->ph_used];
+        int *x = (int *)malloc(sizeof(int) * (size_t)(n - 1 + cnt));
         memcpy(x, ids, sizeof(int) * (size_t)i);
-        for (int k = 0; k < e->n_audio; k++) x[i + k] = -1 - k;
-        memcpy(x + i + e->n_audio, ids + i + 1, sizeof(int) * (size_t)(n - i - 1));
+        for (int k = 0; k < cnt; k++) x[i + k] = -1 - (e->ph_off + k);
+        memcpy(x + i + cnt, ids + i + 1, sizeof(int) * (size_t)(n - i - 1));
         free(ids);
         ids = x;
-        n += e->n_audio - 1;
-        break;
+        n += cnt - 1;
+        i += cnt - 1;
+        e->ph_off += cnt;
+        e->ph_used++;
     }
     int ok = feed(e, ids, n);
     free(ids);
@@ -813,8 +827,8 @@ static int chat_turn(Engine *e, const char *user, int first) {
         }
     }
     str_add(&p, "<|im_start|>user\n", -1);
-    const int heard = e->audio_pending;   /* --audio goes into the first message */
-    if (heard) str_add(&p, "<|audio|>", -1);
+    const int heard = e->audio_pending;   /* --image and --audio go into the first message */
+    if (heard) str_add(&p, e->markup.s, -1);
     e->audio_pending = 0;
     str_add(&p, user, -1);
     str_add(&p, "<|im_end|>\n", -1);
@@ -826,9 +840,10 @@ static int chat_turn(Engine *e, const char *user, int first) {
     ctx_snapshot(e->ctx, &snap);
     /* after audio, or with the reasoning off for a template without reasoning blocks, the
      * generation prompt of LFM3-Audio's template: no reasoning block */
-    const int think = e->a->think_budget != THINK_OFF && !heard;
-    const int plain = heard || (!think && !template_reasons(e->m));
-    if (!feed_text(e, plain ? "<|im_start|>assistant\n"
+    const int omni = template_omni(e->m);
+    const int think = e->a->think_budget != THINK_OFF && !heard && !omni;
+    const int plain = heard || omni || (!think && !template_reasons(e->m));
+    if (!feed_text(e, plain ? plain_prompt(omni)
                             : think ? think_on_prompt(fam) : think_off_prompt(fam))) {
         ctx_snapshot_free(&snap);
         return 0;
@@ -908,14 +923,14 @@ static void token_step(void *u) {
 static int tts_run(Engine *e, Speech *sp, const Args *a) {
     const char *voice = a->tts_voice ? a->tts_voice : "female";
     if (strcmp(voice, "female") && strcmp(voice, "male")) { fprintf(stderr, "error: --tts-voice is female or male\n"); return 1; }
-    char *prompt = speech_prompt(a->tts, a->tts_lang, voice);
+    char *prompt = speech_prompt(a->tts, a->tts_lang, voice, template_omni(e->m));
     const double t0 = time_sec();
     ctx_need_hidden(e->ctx, 1);
     const int ok = feed_text(e, prompt);
     free(prompt);
     if (!ok) { fprintf(stderr, "error: the text is too long for the context\n"); return 1; }
     const double tp = time_sec() - t0;
-    SpeechParams sp_par = speech_defaults();
+    SpeechParams sp_par = speech_params(sp);
     if (a->tts_temp_set) sp_par.temp = a->tts_temp;
     uint64_t rng = a->sp.seed ? a->sp.seed * 0x9E3779B97F4A7C15ull | 1 : 0x2545F4914F6CDD1Dull;
     const int max_frames = ctx_n_ctx(e->ctx) - ctx_pos(e->ctx) - 1;
@@ -1243,6 +1258,7 @@ static int real_main(int argc, char **argv) {
     e.ik = chat_family(&m) == CHAT_INKLING;
     e.tok_ik_think = tok_find(tk, "<|content_thinking|>");
     e.tok_ik_text = tok_find(tk, "<|content_text|>");
+    if (template_omni(&m)) a.think_budget = THINK_OFF;   /* LFM3-Omni does not reason */
     sampler_init(&e.smp, &a.sp, m.n_vocab);
     {
         int sp[4];
@@ -1275,13 +1291,16 @@ static int real_main(int argc, char **argv) {
         }
     }
     if (au && !a.audio) fprintf(stderr, "audio input: on%s (%s)\n", srv_speech ? ", speech output: on" : "", mp);
-    /* a decision model reads pictures with the vision projector next to it, or given with --mmproj */
+    /* a decision model reads pictures with the vision projector next to it, or given with --mmproj;
+     * LFM3-Omni's projector holds it with the audio encoder */
     Vision *vis = NULL;
-    if (m.decision && find_mmproj(a.model, a.mmproj, mp, sizeof(mp))) {
+    const int omni = template_omni(&m);
+    if (a.n_image && !omni) { fprintf(stderr, "error: --image needs LFM3-Omni (d1 models read pictures through --decide)\n"); return 1; }
+    if ((m.decision || (omni && (a.server || a.n_image))) && find_mmproj(a.model, a.mmproj, mp, sizeof(mp))) {
         vis = vision_load(mp, pool, m.dim, err, sizeof(err));
         if (!vis) { fprintf(stderr, "error: %s\n", err); return 1; }
         const int on_gpu = vk ? vision_set_vk(vis, vk) : 0;
-        fprintf(stderr, "pictures: on (%s)%s\n", mp, on_gpu ? ", the encoder's matrices on the GPU" : "");
+        fprintf(stderr, "%s: on (%s)%s\n", omni ? "pictures and videos" : "pictures", mp, on_gpu ? ", the encoder's matrices on the GPU" : "");
         if (m.decision == 2 && !au) {   /* d1-Omni: the same projector file holds the audio encoder */
             uint64_t bl = 0;
             const char *bn = gguf_get_str(&m.gguf, "general.basename", &bl);
@@ -1294,7 +1313,7 @@ static int real_main(int argc, char **argv) {
     }
     if (a.tts) {
         if (e.tok_audio < 0 || !find_mmproj(a.model, a.mmproj, mp, sizeof(mp))) {
-            fprintf(stderr, "error: --tts needs LFM3-Audio and its mmproj-*.gguf next to the model (see --mmproj)\n");
+            fprintf(stderr, "error: --tts needs LFM3-Audio or LFM3-Omni and its mmproj-*.gguf next to the model (see --mmproj)\n");
             return 1;
         }
         uint64_t bl = 0;
@@ -1314,18 +1333,46 @@ static int real_main(int argc, char **argv) {
         model_free(&m);
         return status;
     }
+    if (a.n_image && !vis) { fprintf(stderr, "error: --image needs the model's projector: no mmproj-*.gguf next to %s (see --mmproj)\n", a.model); return 1; }
+    for (int i = 0; i < a.n_image; i++) {   /* the pictures, then the clip, at the head of the first message */
+        const double ti = time_sec();
+        Image im;
+        int nt = 0;
+        if (!image_read(a.image[i], &im, err, sizeof(err))) { fprintf(stderr, "error: %s: %s\n", a.image[i], err); return 1; }
+        float *x = vision_embed(vis, &im, 0, &nt, err, sizeof(err));
+        const int w = im.w, h = im.h;
+        image_free(&im);
+        if (!x) { fprintf(stderr, "error: %s: %s\n", a.image[i], err); return 1; }
+        e.audio_emb = (float *)realloc(e.audio_emb, sizeof(float) * (size_t)(e.n_audio + nt) * m.dim);
+        memcpy(e.audio_emb + (size_t)e.n_audio * m.dim, x, sizeof(float) * (size_t)nt * m.dim);
+        free(x);
+        e.n_audio += nt;
+        e.ph_tok[e.n_ph] = tok_find(tk, "<|image|>");
+        e.ph_n[e.n_ph++] = nt;
+        str_add(&e.markup, "<|vision_start|><|image|><|vision_end|>", -1);
+        fprintf(stderr, "picture: %s | %d x %d | %d tokens | encoded in %.2f s\n", a.image[i], w, h, nt, time_sec() - ti);
+    }
     if (a.audio) {
         const double ta = time_sec();
-        int ns = 0;
+        int ns = 0, nt = 0;
         float *pcm = audio_read_wav(a.audio, &ns, err, sizeof(err));
         if (!pcm) { fprintf(stderr, "error: %s\n", err); return 1; }
-        e.audio_emb = audio_embed(au, pcm, ns, &e.n_audio);
+        float *x = audio_embed(au, pcm, ns, &nt);
         free(pcm);
-        if (!e.n_audio) { fprintf(stderr, "error: %s: no audio\n", a.audio); return 1; }
+        if (!nt) { fprintf(stderr, "error: %s: no audio\n", a.audio); return 1; }
+        e.audio_emb = (float *)realloc(e.audio_emb, sizeof(float) * (size_t)(e.n_audio + nt) * m.dim);
+        memcpy(e.audio_emb + (size_t)e.n_audio * m.dim, x, sizeof(float) * (size_t)nt * m.dim);
+        free(x);
+        e.n_audio += nt;
+        e.ph_tok[e.n_ph] = e.tok_audio;
+        e.ph_n[e.n_ph++] = nt;
+        str_add(&e.markup, audio_markup(omni), -1);
+        fprintf(stderr, "audio: %s | %.1f s | %d tokens | encoded in %.2f s (%s)\n", a.audio, ns / (double)AUDIO_RATE,
+                nt, time_sec() - ta, mp);
+    }
+    if (e.n_ph) {
         ctx_set_embeds(ctx, e.audio_emb, e.n_audio);
         e.audio_pending = 1;
-        fprintf(stderr, "audio: %s | %.1f s | %d tokens | encoded in %.2f s (%s)\n", a.audio, ns / (double)AUDIO_RATE,
-                e.n_audio, time_sec() - ta, mp);
     }
 
     if (a.server || a.agent) {
@@ -1623,6 +1670,7 @@ static int real_main(int argc, char **argv) {
     sampler_free(&e.smp);
     ctx_free(ctx);
     free(e.audio_emb);
+    free(e.markup.s);
     audio_free(au);
     gpu_destroy(gpu);
     dx_destroy(dx);

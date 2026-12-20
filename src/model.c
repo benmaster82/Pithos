@@ -920,8 +920,8 @@ int model_load_lfm_part(Model *m, const char *path, const char *prefix, const ch
         REQ(load_mat(m, &L->w_gate, T("ffn_gate.weight"), 1, err, errlen));
         REQ(load_mat(m, &L->w_up, T("ffn_up.weight"), 1, err, errlen));
         REQ(load_mat(m, &L->w_down, T("ffn_down.weight"), 1, err, errlen));
-        Mat *mats[9] = { &L->wq, &L->wk, &L->wv, &L->wo, &L->in_proj, &L->out_proj, &L->w_gate, &L->w_up, &L->w_down };
-        for (int i = 0; i < 9; i++) REQ(mat_to_q8_0(m, mats[i], err, errlen));
+        Mat *mats[10] = { &L->wq, &L->wk, &L->wv, &L->wo, &L->attn_gate, &L->in_proj, &L->out_proj, &L->w_gate, &L->w_up, &L->w_down };
+        for (int i = 0; i < 10; i++) REQ(mat_to_q8_0(m, mats[i], err, errlen));
     }
 #undef T
     return 1;

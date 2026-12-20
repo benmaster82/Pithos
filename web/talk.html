@@ -119,7 +119,7 @@ dialog h2 { margin: 0 0 14px; font-size: 16px; }
   <form method="dialog">
     <h2>Voice settings</h2>
     <div class="field"><label for="sLang">Language</label><select id="sLang"></select>
-      <div class="help">English uses the model's own spoken answers (fastest). Other languages go through transcription and speech synthesis.</div></div>
+      <div class="help" id="langHelp">English uses the model's own spoken answers (fastest). Other languages go through transcription and speech synthesis.</div></div>
     <div class="field"><label for="sVoice">Voice</label><select id="sVoice"><option value="female">Female</option><option value="male">Male</option></select>
       <div class="help">For the synthesized languages; in English the model speaks with its own voice.</div></div>
     <div class="dlg-foot"><button class="btn" value="save">Done</button></div>
@@ -146,7 +146,8 @@ const NAMES = { en: "English", it: "Italian", fr: "French", de: "German", es: "S
                 ko: "Korean", zh: "Chinese" };
 const cfg = Object.assign({ lang: "", voice: "female" }, store.get("pithos.talk", {}));
 const lang = () => cfg.lang || (LANGS.some((l) => l[0] === (navigator.language || "en").slice(0, 2)) ? navigator.language.slice(0, 2) : "en");
-const native = () => lang() === "en";
+/* the model answers in its own voice in these languages (/props), others go through transcription and speech synthesis */
+const native = () => ((props && props.voice_languages) || ["en"]).includes(lang());
 
 const I = {
   mic: '<svg class="i" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>',
@@ -495,17 +496,19 @@ function end() {
 async function init() {
   setState("off");
   renderMute();
-  renderLang();
-  for (const [code, name] of LANGS) $("sLang").add(new Option(name + (code === "en" ? " (native voice)" : ""), code));
-  $("sLang").add(new Option("As the browser", ""), 0);
   try {
     props = await (await fetch("/props")).json();
   } catch (e) {
     note("The Pithos server is not reachable.", true);
   }
+  renderLang();
+  const own = (props && props.voice_languages) || ["en"];
+  for (const [code, name] of LANGS) $("sLang").add(new Option(name + (own.includes(code) ? " (native voice)" : ""), code));
+  $("sLang").add(new Option("As the browser", ""), 0);
+  if (own.length > 1) $("langHelp").textContent = "Languages marked native use the model's own spoken answers (fastest). The others go through transcription and speech synthesis.";
   const m = (props && props.modalities) || {};
   if (props && !(m.audio && m.speech)) {
-    note("This model cannot talk: start Pithos with LFM3-Audio and its mmproj file next to it.", true);
+    note("This model cannot talk: start Pithos with LFM3-Audio or LFM3-Omni and its mmproj file next to it.", true);
     $("mainBtn").disabled = true;
   } else if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) {
     note("The browser gives the microphone only to pages on localhost or https.", true);

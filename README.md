@@ -39,7 +39,7 @@
 | **About 1.9× faster than llama.cpp** | 17–22 tok/s against 11 tok/s with CUDA, on the same laptop and model ([head-to-head](#head-to-head-with-llamacpp-v04-2026-10-24)) |
 | **Runs a 13.5 GB model on 16 GB of RAM** | experts stream from disk, the hot ones live in a 4 GB GPU |
 | **Agents included** | Pandora in the browser, and a terminal agent that runs commands, fixes code and checks its own work |
-| **Hears and speaks** | with LFM3-Audio-2B: transcription and translation in 18 languages, streamed speech (WAV, PCM, MP3) and voice conversations on the `/talk` page ([speech](#lfm3-audio-2b-speech-input-and-output-experimental)) |
+| **Hears and speaks** | with LFM3-Audio-2B: transcription and translation in 18 languages, streamed speech (WAV, PCM, MP3) and voice conversations on the `/talk` page ([speech](#lfm3-audio-2b-speech-input-and-output-experimental)); with LFM3-Omni-2B it also sees pictures and videos, and talks in its own voice in 18 languages ([omni](#lfm3-omni-2b-sees-hears-and-speaks-experimental)) |
 | **Decides** | with d1-2B: typed answers about a text, a JSON record, a photo or a video, each with its probability, in one pass and about a second; with d1-Omni-2B also about a recording, and to spoken questions; try them on the `/decide` page ([d1-2B](#d1-2b-decisions-experimental), [d1-Omni-2B](#d1-omni-2b-decisions-that-also-hear-experimental)) |
 | **Runs on an Xbox** | an OpenAI-compatible server for your home network, on the console's GPU: on an Xbox One S 29.5 tok/s generation with LFM3-1.7B, on an Xbox Series S (experimental) 64-90 tok/s with LFM3-Audio-2B; you talk to it through the controller's headset ([Xbox One and Series S](#xbox-one-and-series-s)) |
 
@@ -51,7 +51,9 @@ are validated too: [LFM2.5-8B-A1B](#lfm25-8b-a1b-the-middle-ground), a mixture o
 in 8 GB of RAM (about 25 tokens per second on the CPU alone), and the small
 [LFM3-1.7B](#lfm3-17b-small-and-fast): about 83 tokens per second with the GPU, 25 on the CPU alone.
 [LFM3-Audio-2B](#lfm3-audio-2b-speech-input-and-output-experimental) (experimental) adds speech: it
-transcribes, translates, speaks and holds voice conversations. Two models of other families run too,
+transcribes, translates, speaks and holds voice conversations, and
+[LFM3-Omni-2B](#lfm3-omni-2b-sees-hears-and-speaks-experimental) (experimental) also sees pictures and
+videos. Two models of other families run too,
 as experimental: [Qwen3.6-35B-A3B](#qwen36-35b-a3b-experimental), the largest, and
 [Inkling 2 Mini](#inkling-2-mini-experimental), a looped mixture of experts. And
 [d1-2B](#d1-2b-decisions-experimental) (experimental), Liquid AI's decision model, answers typed
@@ -164,7 +166,8 @@ Three models are validated, and Qwen3.6, Inkling 2 Mini and Qwen4 are experiment
 
 For speech, [LFM3-Audio-2B](#lfm3-audio-2b-speech-input-and-output-experimental) (experimental,
 1.2 GiB with its audio projector, 4 GB of RAM) transcribes, translates, speaks and holds voice
-conversations.
+conversations; [LFM3-Omni-2B](#lfm3-omni-2b-sees-hears-and-speaks-experimental) (experimental, 1.9 GiB
+with its projector) does the same and also sees pictures and videos.
 
 Pithos uses by default the file **`LFM2.5-24B-A2B-Q4_K_M.gguf`** from Liquid AI's public repository
 [LiquidAI/LFM2.5-24B-A2B-GGUF](https://huggingface.co/LiquidAI/LFM2.5-24B-A2B-GGUF). No account
@@ -376,6 +379,70 @@ of speech in 1.7 s); the transcription itself then runs like any prompt, on the 
 one. On test recordings in English and Italian (16, 22 and 44.1 kHz, up to a minute) the
 transcriptions are the same as llama.cpp's on the CPU, OpenCL and Vulkan, and what Pithos says is
 transcribed back word for word.
+
+### LFM3-Omni-2B: sees, hears and speaks (experimental)
+[LiquidAI/LFM3-Omni-2B](https://huggingface.co/LiquidAI/LFM3-Omni-2B) is LFM3-Audio with eyes: one
+model that reads text, pictures, videos and speech, and answers in text or in speech. Everything in
+the [LFM3-Audio section](#lfm3-audio-2b-speech-input-and-output-experimental) works the same way
+(transcription, translation, `--tts`, spoken answers and `/talk`), and a message may also carry
+pictures and videos:
+
+```json
+{"messages": [{"role": "user", "content": [
+   {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,..."}},
+   {"type": "video", "frames": ["data:image/jpeg;base64,...", "..."], "fps": 2},
+   {"type": "input_audio", "input_audio": {"data": "<base64 WAV>", "format": "wav"}},
+   {"type": "text", "text": "What do you see and hear?"}]}]}
+```
+
+- Pictures are OpenAI's `image_url` parts with a data URL (PNG or JPEG), read at their own size up
+  to 2 megapixels (2,048 tokens), as the model's processor reads them. From the command line,
+  `--image photo.jpg` (up to 8).
+- Videos are their frames, in the format of the [d1 models](#d1-2b-decisions-experimental): 2 a
+  second, at most 384, each pair of frames after its time. The soundtrack is not heard; it can go
+  along as a separate `input_audio` part.
+- In Pandora an attach button, shown when the model sees, takes pictures and videos (the browser
+  takes a video's frames: 2 a second, at most 64, 512 pixels across). They stay in the page: a
+  saved conversation keeps their names only.
+- On `/talk` the model answers in its own voice in all 18 languages of its speech, Italian
+  included, where LFM3-Audio speaks English only.
+- The model does not reason: every answer opens with the template's empty `<think></think>`.
+
+```
+build/pithos -m models/LFM3-Omni-2B-Q4_K_M.gguf --image photo.jpg -p "Describe this picture."
+build/pithos -m models/LFM3-Omni-2B-Q4_K_M.gguf --audio speech.wav -s "Perform ASR in English."
+build/pithos -m models/LFM3-Omni-2B-Q4_K_M.gguf --audio speech.wav -s "Please translate the following spoken Italian into English text."
+build/pithos -m models/LFM3-Omni-2B-Q4_K_M.gguf --tts "Ciao a tutti!" --tts-lang it -o ciao.wav
+build/pithos -m models/LFM3-Omni-2B-Q4_K_M.gguf --server      # Pandora with pictures and videos, /talk
+```
+
+`bash build.sh --download-model=lfm3-omni-2b` fetches the model and its projector
+`mmproj-LFM3-Omni-2B-F16.gguf` (1.1 GB and 0.95 GB, license LFM1.0): one file holds the vision
+encoder, the audio encoder and the speech decoder. Use the F16 projector, as with the d1 models: the
+quantized ones read pictures less precisely. The speech is sampled as the model card says
+(temperature 0.4, a penalty of 1.2 on the codes of the last 64 frames), read from the projector.
+
+| LFM3-Omni-2B Q4_K_M on the reference laptop | Vulkan (default here) | CPU only (`--gpu off`) |
+|---|---:|---:|
+| an 11-second recording transcribed | 1.6 s | 4.9 s |
+| a 640 x 480 picture described in a sentence | 3.2 s | 11.8 s |
+| speech synthesis | 1.7–2.4 times real time | 1.0 times real time |
+| generation | 58–77 tok/s | 22–24 tok/s |
+
+Spoken answers in the `/talk` style start 0.7 s after the request with Vulkan. Validated:
+the prompts of 7 conversations (text, several turns, a picture, two videos, a recording, all of
+them together) are the same tokens as those of Liquid's processor, every picture, frame pair and
+clip expanded alike; the template gives the same text as the Jinja one in the 18 cases of
+`tests/test_server.py`; llama.cpp b12179 with the same files gives the same picture description
+and the same transcription; what the model says is transcribed back word for word (English and
+Italian, synthesized and spoken answers). Its encoders are those of d1-Omni-2B, checked against
+Liquid's float32 ones. Not compared with Liquid's own Python code: its 4.3 GB weights were not
+run.
+
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| `LFM3-Omni-2B-Q4_K_M.gguf` | 1,099,630,080 | `9f8d30e9d4fd7a9349d586e077988229b3ca0a0e4ad730897563d1eccc9893e2` |
+| `mmproj-LFM3-Omni-2B-F16.gguf` | 949,841,248 | `361bc95192c7d9156b566fcd4e48930363b78218e493fb1be607456bd51586e3` |
 
 ### Qwen3.6-35B-A3B (experimental)
 [Qwen/Qwen3.6-35B-A3B](https://huggingface.co/Qwen/Qwen3.6-35B-A3B) is the largest model Pithos runs:
@@ -1260,6 +1327,8 @@ dependency-free HTTP server (Winsock / POSIX sockets) with:
   - multi-turn conversations saved in the browser;
   - streaming answers with Markdown (tables, code with a Copy button) and a collapsible reasoning section;
   - a reasoning level selector next to the message box (High, Medium, Low, Off);
+  - with [LFM3-Omni](#lfm3-omni-2b-sees-hears-and-speaks-experimental), an attach button for pictures and
+    videos, which stay in the page (a saved conversation keeps their names);
   - with [LFM3-Audio](#lfm3-audio-2b-speech-input-and-output-experimental), a microphone button for dictation:
     speak, click again, and the transcription lands in the message box to check before sending
     (browsers allow the microphone on `localhost` or https only);
@@ -1288,7 +1357,10 @@ dependency-free HTTP server (Winsock / POSIX sockets) with:
     `verbose_json`, `temperature`); `POST /v1/audio/translations` (the same fields: the speech as
     English text; `language`, optional, names the language spoken); `POST /v1/audio/speech`
     (`input`, `voice` `female` or `male`, `language`, `response_format` `wav`, `pcm` or `mp3`,
-    `stream_format` `audio` or `sse`). `GET /props` says so under `modalities`.
+    `stream_format` `audio` or `sse`). `GET /props` says so under `modalities`, and names the
+    languages of the model's own spoken answers (`voice_languages`);
+  - with [LFM3-Omni](#lfm3-omni-2b-sees-hears-and-speaks-experimental), also `image_url` parts (data URLs)
+    and video parts (`{"type": "video", "frames": [...], "fps": N}`) in chat messages;
 
     The speech streams: a `pcm` or `mp3` body grows as it is generated, so a player starts about
     half a second after the request instead of after the whole text; with `"stream_format": "sse"`
@@ -1591,11 +1663,12 @@ checkpoint and only processes the rest:
 | `-p TEXT` / `-f FILE` | single prompt with the model's chat template |
 | `-i` | interactive chat (default without a prompt). Commands `/reset`, `/exit` |
 | `-s TEXT` | system prompt |
-| `--audio FILE` | a WAV file the model hears before the prompt (LFM3-Audio); without `-p`, the audio alone is the message |
+| `--audio FILE` | a WAV file the model hears before the prompt (LFM3-Audio, LFM3-Omni); without `-p`, the audio alone is the message |
+| `--image FILE` | a PNG or JPEG picture the model sees before the prompt (LFM3-Omni); up to 8, in order, before the `--audio` clip |
 | `--mmproj FILE` | the audio or vision projector (default: `mmproj-<model name>*.gguf` next to the model) |
 | `--decide FILE` | a decision model ([d1-2B](#d1-2b-decisions-experimental), [d1-Omni-2B](#d1-omni-2b-decisions-that-also-hear-experimental)): answer the request in FILE (JSON: `state`, `images`, `files`, `questions`) |
 | `--set-size N` | decision models: questions read together after their state (default 16; 1: one a pass) |
-| `--tts TEXT`, `-o FILE` | speak TEXT into a 24 kHz WAV file (LFM3-Audio; default `speech.wav`) |
+| `--tts TEXT`, `-o FILE` | speak TEXT into a 24 kHz WAV file (LFM3-Audio, LFM3-Omni; default `speech.wav`) |
 | `--tts-voice V`, `--tts-lang L`, `--tts-temp F` | `female` (default) or `male`; the language as an ISO code (`en`, `it`, `fr`, ...); the temperature of the speech codes (default 1.0) |
 | `--raw` | plain text completion without the template |
 | `-n N` | max tokens per answer (default 4096, reasoning included) |
@@ -1970,7 +2043,9 @@ Planned improvements, in order of priority, are in [ROADMAP.md](ROADMAP.md).
   MP3; one audio request at a time (others wait). The model's own spoken answers are English only;
   other languages go through transcription and speech synthesis. In a spoken conversation the
   model hears the last three exchanges again at each turn (their audio is not kept in the prompt
-  cache). Pictures are read by the decision models d1-2B and d1-Omni-2B only; the chat models take none.
+  cache). Pictures and videos are read by LFM3-Omni-2B and the decision models d1-2B and d1-Omni-2B; the
+  other chat models take none. LFM3-Omni-2B does not hear a video's soundtrack (it can go along as a
+  separate clip), and Pandora does not keep attachments in saved conversations.
 - d1-2B and d1-Omni-2B: pictures as PNG or JPEG (no WebP, no YCCK JPEG test file); videos as
   their frames only (no video decoder: the `/decide` page takes the frames in the browser), without
   their soundtrack; a large picture (1.6 megapixels, d1's cap) takes about 10 s on the
