@@ -12,14 +12,15 @@
 #define DECIDE_SET_SIZE 16          /* questions read together after their state (d1_set_size) */
 #define DECIDE_MAX_PIXELS 1638400   /* a picture's pixel budget (d1_vision_max_pixels) */
 
-/* A request {"state": text or any JSON value or null, "images": [pictures], "files": [clips],
+/* A request {"state": text or any JSON value or null, "images": [pictures], "files": [clips and videos],
  * "questions": {name: question}}, the questions noul, choice (also multiple), score, the typed text,
  * number and date read from the state, a number with a "range" estimated, and box and boxes found in
  * the one picture (Liquid's schema). A picture is a data URL (base64 PNG or JPEG), a clip a data URL
- * of a WAV file ("data:audio/wav;base64,..."), or with allow_paths a file; the pictures, then the
- * clips, head the state. A question's "instructions" may be a clip, spoken: {"type": "input_audio",
+ * of a WAV file ("data:audio/wav;base64,..."), or with allow_paths a file; a video its frames,
+ * {"type": "video", "frames": [pictures], "fps": their rate}. The pictures, then the files in order,
+ * head the state. A question's "instructions" may be a clip, spoken: {"type": "input_audio",
  * "input_audio": {"data": base64, "format": "wav"}} (or {"type": "audio", "path": file} with
- * allow_paths). vis reads the pictures, au the clips (NULL: the request may hold none). out receives
+ * allow_paths). vis reads the pictures and videos, au the clips (NULL: the request may hold none). out receives
  * {"answers": {name: answer}, "usage": {"input_tokens": n, "output_tokens": 0}}.
  * set_size: questions packed after one state (1: each question its own pass, as llama.cpp reads
  * them). Returns 1, or 0 with err: a request to change (bad), or a sequence longer than the batch. */

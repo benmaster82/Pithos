@@ -81,6 +81,8 @@ label.check { display: inline-flex; align-items: center; gap: 6px; font-size: 14
 .clip { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .clip audio { flex: 1; min-width: 0; height: 36px; }
 .clip .help { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
+.clip img { width: 64px; height: 36px; object-fit: cover; border-radius: 6px; background: var(--surface); flex: none; }
+.clip .grow { flex: 1; }
 .icon-btn.rec { color: var(--danger); }
 .q-voice { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
 .q-voice audio { flex: 1; min-width: 0; height: 32px; }
@@ -184,6 +186,13 @@ details summary { cursor: pointer; color: var(--muted); font-size: 14px; }
       </div>
       <div class="clips" id="clips"></div>
     </div>
+    <div class="card" id="vidCard" hidden>
+      <h2>Videos</h2>
+      <div class="drop" id="vidDrop" tabindex="0">Drop videos here (MP4, WebM…), or <u>choose files</u></div>
+      <input type="file" id="vidFile" accept="video/*" multiple hidden>
+      <div class="help" id="vidHelp">The browser takes 2 frames a second (at most 64, 512 pixels across); the soundtrack is not heard. Videos come after the clips.</div>
+      <div class="clips" id="videos"></div>
+    </div>
     <div class="card">
       <h2>Questions <span class="help" id="qCount"></span></h2>
       <div id="questions"></div>
@@ -256,7 +265,7 @@ const pct = p => p == null ? "–" : (p * 100 >= 99.95 ? "100" : p * 100 < 0.05 
 const fmt = v => typeof v === "number" ? (Number.isInteger(v) ? String(v) : String(+v.toFixed(6))) : String(v);
 
 /* ---------- the request being written ---------- */
-let mode = "text", pictures = [], clips = [], questions = [], vision = true, hearing = false, busy = false;
+let mode = "text", pictures = [], clips = [], videos = [], questions = [], vision = true, hearing = false, busy = false;
 
 function newQuestion(type, name) {
   return { name: name || nextName(), type: type || "noul", instructions: "", yes: "", no: "", options: [{ k: "", d: "" }, { k: "", d: "" }],
@@ -356,7 +365,8 @@ function buildRequest(forView) {
   }
   const short = url => forView ? url.slice(0, 40) + "…" : url;
   if (pictures.length) req.images = pictures.map(p => short(p.url));
-  if (clips.length) req.files = clips.map(c => short(c.url));
+  const files = clips.map(c => short(c.url)).concat(videos.map(v => ({ type: "video", frames: forView ? [v.frames.length + " frames"] : v.frames, fps: v.fps })));
+  if (files.length) req.files = files;
   if (!questions.length) throw "Add a question.";
   const qs = {};
   for (const q of questions) {
@@ -520,6 +530,54 @@ clipDrop.ondragover = e => { e.preventDefault(); clipDrop.classList.add("over");
 clipDrop.ondragleave = () => clipDrop.classList.remove("over");
 clipDrop.ondrop = e => { e.preventDefault(); clipDrop.classList.remove("over"); addClips([...e.dataTransfer.files]); };
 $("recClip").onclick = () => record("state", c => { clips.push(Object.assign(c, { name: "recording " + (clips.length + 1) })); renderClips(); });
+
+/* ---------- videos: their frames, at the head of the state after the clips ---------- */
+const VIDEO_FPS = 2, VIDEO_FRAMES = 64, VIDEO_SIDE = 512;
+
+/* a video file's frames as JPEG data URLs, VIDEO_FPS a second (at most VIDEO_FRAMES, evenly over it), with their rate */
+async function videoFrames(f) {
+  const el = document.createElement("video"), url = URL.createObjectURL(f);
+  el.muted = true;
+  el.preload = "auto";
+  try {
+    await new Promise((res, rej) => { el.onloadeddata = res; el.onerror = () => rej(new Error("cannot decode")); el.src = url; });
+    const d = el.duration;
+    if (!(d > 0) || !isFinite(d) || !el.videoWidth) throw new Error("no frames");
+    const n = Math.max(1, Math.min(VIDEO_FRAMES, Math.floor(d * VIDEO_FPS))), fps = n / d > VIDEO_FPS ? VIDEO_FPS : n / d;
+    const k = Math.min(1, VIDEO_SIDE / Math.max(el.videoWidth, el.videoHeight));
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(el.videoWidth * k));
+    c.height = Math.max(1, Math.round(el.videoHeight * k));
+    const g = c.getContext("2d"), frames = [];
+    for (let i = 0; i < n; i++) {
+      await new Promise(res => { el.onseeked = res; el.currentTime = Math.min(i / fps, d - 0.001); });
+      g.drawImage(el, 0, 0, c.width, c.height);
+      frames.push(c.toDataURL("image/jpeg", 0.9));
+    }
+    return { name: f.name, frames, fps, secs: d };
+  } finally { URL.revokeObjectURL(url); }
+}
+async function addVideos(files) {
+  for (const f of files) {
+    $("vidHelp").textContent = "Reading " + f.name + "…";
+    try { videos.push(await videoFrames(f)); $("vidHelp").textContent = ""; }
+    catch (e) { $("vidHelp").textContent = f.name + ": the browser cannot read this video."; }
+  }
+  renderVideos();
+}
+function renderVideos() {
+  $("videos").replaceChildren(...videos.map((v, i) => h("div", { class: "clip" }, h("img", { src: v.frames[0], alt: "" }),
+    h("span", { class: "help grow", title: v.name }, v.name + ", " + v.secs.toFixed(1) + " s, " + v.frames.length + " frames"),
+    h("button", { class: "icon-btn", type: "button", title: "Remove", onclick: () => { videos.splice(i, 1); renderVideos(); } }, svgX()))));
+  changed();
+}
+const vidDrop = $("vidDrop");
+vidDrop.onclick = () => $("vidFile").click();
+vidDrop.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("vidFile").click(); } };
+$("vidFile").onchange = e => { addVideos([...e.target.files]); e.target.value = ""; };
+vidDrop.ondragover = e => { e.preventDefault(); vidDrop.classList.add("over"); };
+vidDrop.ondragleave = () => vidDrop.classList.remove("over");
+vidDrop.ondrop = e => { e.preventDefault(); vidDrop.classList.remove("over"); addVideos([...e.dataTransfer.files]); };
 
 /* ---------- asking ---------- */
 async function ask() {
@@ -776,6 +834,7 @@ $("copyCurl").onclick = () => {
     vision = !!(p.modalities && p.modalities.vision);
     hearing = !!(p.decision && p.modalities && p.modalities.audio);
     $("clipCard").hidden = !hearing;
+    $("vidCard").hidden = !(p.decision && vision);
     if (hearing) renderQuestions();
     if (p.decision && !vision) {
       $("drop").replaceChildren("Pictures need the vision projector mmproj-d1-2B-F16.gguf next to the model.");

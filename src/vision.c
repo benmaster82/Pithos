@@ -4,7 +4,8 @@
  * A picture is capped at the checkpoint's pixel budget (PIL bicubic), resized to multiples of 32
  * (torchvision's bicubic), scaled to [-1, 1] and cut into 16 x 16 patches, listed by 2 x 2 merge
  * block (the block's four patches together, blocks in rows). The encoder: a linear patch embedding
- * (its two temporal halves summed: a picture is one frame seen twice), RMSNorm, then 14 layers of
+ * (its two temporal halves summed: a picture is one frame seen twice; a video's frame pair gives each
+ * half its own frame, video_processing_lfm3_vl.py), RMSNorm, then 14 layers of
  * RMSNorm -> operator -> residual, RMSNorm -> SwiGLU -> residual; the operator a gated depthwise 3 x 3
  * convolution over the patch grid (in_proj to B, C, x; C * conv(B * x); out_proj), or bidirectional
  * attention with 16 query and 8 key-value heads of 64, RMSNorm on q and k, axial 2D RoPE (the first
@@ -35,12 +36,13 @@ struct Vision {
     ThreadPool *pool;
     int D, nh, nkv, hd, ff, lm_dim, n_layer, patch;
     Mat patch_w;                /* [D][3 * patch * patch], F32: the two temporal halves summed */
+    Mat patch_t;                /* [D][2][3 * patch * patch], F32: the halves side by side, for frame pairs */
     const float *emb_norm, *pn_w, *pn_b, *mm0_b, *mm2_b;
     VLayer L[MAX_VLAYER];
     Mat mm0, mm2;               /* F32 (see vision_load) */
     Mat mm0h, mm2h;             /* the same as the file holds them, for the GPU */
     Vulkan *vk;                 /* the GPU its F16 matrices are on (vision_set_vk), or NULL */
-    float *owned[3];
+    float *owned[4];
 };
 
 static int fp(Vision *v, const char *name, int n, const float **out, char *err, int errlen) {
@@ -118,12 +120,19 @@ Vision *vision_load(const char *mmproj, ThreadPool *pool, int lm_dim, char *err,
     }
     if (ok) {
         float *w = (float *)malloc(sizeof(float) * (size_t)pk * v->D), *b = (float *)malloc(sizeof(float) * (size_t)pk * v->D);
+        float *t = (float *)malloc(sizeof(float) * (size_t)2 * pk * v->D);
         dequant_row(p0->type, p0->data, w, pk * v->D);
         dequant_row(p1->type, p1->data, b, pk * v->D);
+        for (int d = 0; d < v->D; d++) {
+            memcpy(t + (size_t)d * 2 * pk, w + (size_t)d * pk, sizeof(float) * (size_t)pk);
+            memcpy(t + (size_t)d * 2 * pk + pk, b + (size_t)d * pk, sizeof(float) * (size_t)pk);
+        }
         for (size_t i = 0; i < (size_t)pk * v->D; i++) w[i] += b[i];
         free(b);
         v->owned[2] = w;
+        v->owned[3] = t;
         v->patch_w = (Mat){ GGML_F32, (const uint8_t *)w, v->D, pk, sizeof(float) * (size_t)pk, 0 };
+        v->patch_t = (Mat){ GGML_F32, (const uint8_t *)t, v->D, 2 * pk, sizeof(float) * (size_t)2 * pk, 0 };
     }
     /* The projector's input (a LayerNorm output) has outliers: rounded to int8 like other
      * activations it would lose precision (audio.c). Its two matrices in F32 multiply float inputs. */
@@ -154,7 +163,7 @@ int vision_set_vk(Vision *v, Vulkan *vk) {
 void vision_free(Vision *v) {
     if (!v) return;
     if (v->c) ctx_free(v->c);
-    for (int i = 0; i < 3; i++) free(v->owned[i]);
+    for (int i = 0; i < 4; i++) free(v->owned[i]);
     model_free(&v->m);
     free(v);
 }
@@ -177,6 +186,31 @@ int vision_size(int w, int h, int max_pixels, int *rw, int *rh) {
         wb = (int)fmax(f, floor(w / beta / f) * f);
     } else if ((double)hb * wb < mn) {
         const double beta = sqrt(mn / ((double)h * w));
+        hb = (int)ceil(h * beta / f) * f;
+        wb = (int)ceil(w * beta / f) * f;
+    }
+    *rw = wb;
+    *rh = hb;
+    return 1;
+}
+
+int vision_video_size(int frames, int w, int h, int *rw, int *rh) {
+    const int f = 32;
+    const double mn = 4096, mx = 25165824;   /* the video processor's pixel range, over every frame */
+    if (h < f || w < f) {
+        const double scale = fmax((double)f / h, (double)f / w);
+        h = (int)(h * scale);
+        w = (int)(w * scale);
+    }
+    if ((w > h ? (double)w / h : (double)h / w) > 200) return 0;
+    int hb = (int)nearbyint((double)h / f) * f, wb = (int)nearbyint((double)w / f) * f;
+    const double tb = nearbyint(frames / 2.0) * 2;
+    if (tb * hb * wb > mx) {
+        const double beta = sqrt((double)frames * h * w / mx);
+        hb = (int)fmax(f, floor(h / beta / f) * f);
+        wb = (int)fmax(f, floor(w / beta / f) * f);
+    } else if (tb * hb * wb < mn) {
+        const double beta = sqrt(mn / ((double)frames * h * w));
         hb = (int)ceil(h * beta / f) * f;
         wb = (int)ceil(w * beta / f) * f;
     }
@@ -323,6 +357,29 @@ static void dump(const char *what, const float *x, size_t n) {
     if (f) { fwrite(x, sizeof(float), n, f); fclose(f); }
 }
 
+/* the patches of a picture at the grid's size by merge block, each [3][P][P] in [-1, 1], stride floats
+ * apart in pix; each patch's row and column, and the patch at a grid position */
+static void patches(const Vision *v, const Image *sized, float *pix, int stride, int *py, int *px, int *at) {
+    const int P = v->patch, rw = sized->w, gh = sized->h / P, gw = rw / P;
+    int n = 0;
+    for (int by = 0; by < gh / 2; by++)
+        for (int bx = 0; bx < gw / 2; bx++)
+            for (int my = 0; my < 2; my++)
+                for (int mx = 0; mx < 2; mx++, n++) {
+                    const int yy = 2 * by + my, xx = 2 * bx + mx;
+                    py[n] = yy;
+                    px[n] = xx;
+                    at[yy * gw + xx] = n;
+                    float *o = pix + (size_t)n * stride;
+                    for (int c = 0; c < 3; c++)
+                        for (int y = 0; y < P; y++)
+                            for (int x = 0; x < P; x++)
+                                o[(c * P + y) * P + x] = ((float)sized->rgb[((size_t)(yy * P + y) * rw + xx * P + x) * 3 + c] - 127.5f) / 127.5f;
+                }
+}
+
+static float *encode(Vision *v, const Mat *pw, float *pix, int gh, int gw, int *py, int *px, int *at, int *n_tokens, double t_start);
+
 float *vision_embed(Vision *v, const Image *im, int max_pixels, int *n_tokens, char *err, int errlen) {
     const double t_start = time_sec();
     t_mm = t_att = 0;
@@ -342,28 +399,38 @@ float *vision_embed(Vision *v, const Image *im, int max_pixels, int *n_tokens, c
         image_resize_bicubic_torch(&capped, rw, rh, &sized);
         own_sized = 1;
     }
-    const int P = v->patch, gh = rh / P, gw = rw / P, N = gh * gw, D = v->D, pk = 3 * P * P;
-    /* the patches by merge block, each [3][P][P] in [-1, 1] */
+    const int P = v->patch, gh = rh / P, gw = rw / P, N = gh * gw, pk = 3 * P * P;
     float *pix = (float *)malloc(sizeof(float) * (size_t)N * pk);
     int *py = (int *)malloc(sizeof(int) * (size_t)N), *px = (int *)malloc(sizeof(int) * (size_t)N), *at = (int *)malloc(sizeof(int) * (size_t)N);
-    int n = 0;
-    for (int by = 0; by < gh / 2; by++)
-        for (int bx = 0; bx < gw / 2; bx++)
-            for (int my = 0; my < 2; my++)
-                for (int mx = 0; mx < 2; mx++, n++) {
-                    const int yy = 2 * by + my, xx = 2 * bx + mx;
-                    py[n] = yy;
-                    px[n] = xx;
-                    at[yy * gw + xx] = n;
-                    float *o = pix + (size_t)n * pk;
-                    for (int c = 0; c < 3; c++)
-                        for (int y = 0; y < P; y++)
-                            for (int x = 0; x < P; x++)
-                                o[(c * P + y) * P + x] = ((float)sized.rgb[((size_t)(yy * P + y) * rw + xx * P + x) * 3 + c] - 127.5f) / 127.5f;
-                }
+    patches(v, &sized, pix, pk, py, px, at);
     if (own_capped) image_free(&capped);
     if (own_sized) image_free(&sized);
     dump("pixels", pix, (size_t)N * pk);
+    return encode(v, &v->patch_w, pix, gh, gw, py, px, at, n_tokens, t_start);
+}
+
+float *vision_embed_pair(Vision *v, const Image *a, const Image *b, int rw, int rh, int *n_tokens) {
+    const double t_start = time_sec();
+    t_mm = t_att = 0;
+    const int P = v->patch, gh = rh / P, gw = rw / P, N = gh * gw, pk = 3 * P * P;
+    float *pix = (float *)malloc(sizeof(float) * (size_t)N * 2 * pk);
+    int *py = (int *)malloc(sizeof(int) * (size_t)N), *px = (int *)malloc(sizeof(int) * (size_t)N), *at = (int *)malloc(sizeof(int) * (size_t)N);
+    for (int f = 0; f < 2; f++) {   /* the frames resized to the grid (torchvision), one temporal half each */
+        const Image *im = f ? b : a;
+        Image sized = *im;
+        const int own = im->w != rw || im->h != rh;
+        if (own) image_resize_bicubic_torch(im, rw, rh, &sized);
+        patches(v, &sized, pix + f * pk, 2 * pk, py, px, at);
+        if (own) image_free(&sized);
+    }
+    dump("pixels", pix, (size_t)N * 2 * pk);
+    return encode(v, &v->patch_t, pix, gh, gw, py, px, at, n_tokens, t_start);
+}
+
+/* the encoder and the projector over one frame's patches pix [gh * gw][pw->cols] (frees pix, py, px, at) */
+static float *encode(Vision *v, const Mat *pw, float *pix, int gh, int gw, int *py, int *px, int *at, int *n_tokens, double t_start) {
+    const int N = gh * gw, D = v->D;
+    int n;
 
     /* the axial rotation of each patch: [cos hd][sin hd] */
     const int hd = v->hd, q4 = hd / 4;
@@ -382,7 +449,7 @@ float *vision_embed(Vision *v, const Image *im, int max_pixels, int *n_tokens, c
     float *y = (float *)malloc(sizeof(float) * (size_t)N * (D > v->ff ? D : v->ff));
     float *q = (float *)malloc(sizeof(float) * (size_t)N * v->nh * hd), *k = (float *)malloc(sizeof(float) * (size_t)N * v->nkv * hd);
     float *vv = (float *)malloc(sizeof(float) * (size_t)N * v->nkv * hd), *att = (float *)malloc(sizeof(float) * (size_t)N * v->nh * hd);
-    mm(v, &v->patch_w, pix, N, h);
+    mm(v, pw, pix, N, h);
     free(pix);
     for (n = 0; n < N; n++) rms(x + (size_t)n * D, h + (size_t)n * D, v->emb_norm, D, v->m.eps);
     Work w = { v, N, gh, gw, 0, py, px, at, t, y, q, k, vv, att, cs };

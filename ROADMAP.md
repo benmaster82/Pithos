@@ -181,13 +181,15 @@ generates 10.0 tok/s, with a lower quality.
   where every expert fits in VRAM.
 
 ## 11. d1-2B and d1-Omni-2B decisions (experimental)
-Every question type of the model, text, JSON and pictures, on the CPU and on Vulkan (the vision
-encoder too, with F16 kernels), checked against Liquid's Python code and llama.cpp; the `/decide`
-page to try it in the browser. d1-Omni-2B also hears recordings and spoken questions.
+Every question type of the model, text, JSON, pictures and videos (as frames), on the CPU and on
+Vulkan (the vision encoder too, with F16 kernels), checked against Liquid's Python code and
+llama.cpp; the `/decide` page to try it in the browser. d1-Omni-2B also hears recordings and spoken
+questions.
 
-- [ ] **Videos** (Liquid's code samples frames at 2 fps, up to 768 tokens): Pithos has no video
-  decoder; frames given as pictures would be a first step. d1-Omni-2B also hears a video's
-  soundtrack between its frames.
+- [ ] **A video's soundtrack** for d1-Omni-2B: Liquid's processor can interleave it with the frame
+  pairs (`use_audio_in_video`, off by default); Pithos and the `/decide` page leave it out.
+- [ ] **Video files read by the server itself** (MP4, WebM): the API takes frames, the `/decide`
+  page takes them from the file in the browser.
 - [ ] **Compressed recordings** (MP3, Opus, M4A) read by the server itself: the `/decide` page
   converts them to WAV in the browser, the API takes WAV only.
 - [ ] **d1-Omni-2B's audio encoder on the GPU**: it runs on the CPU, the rest of the pass on Vulkan.
@@ -205,7 +207,11 @@ page to try it in the browser. d1-Omni-2B also hears recordings and spoken quest
   tables read from the GGUF file, both encoders from one projector file (F16 encoder blocks
   quantized to Q8_0 when loaded), the `/decide` page's Audio card and microphone buttons,
   `build.sh --download-model=d1-omni-2b`. Same tokens and answers as Liquid's Python code,
-  probabilities within 0.01; d1-2B and LFM3-Audio unchanged.
+  probabilities within 0.01; d1-2B and LFM3-Audio unchanged. Videos for both models, as frames
+  (`{"type": "video", "frames", "fps"}` in `files`): sampled at 2 a second as Liquid's processor
+  does, each pair of frames one pass of the vision encoder with its time; the `/decide` page's
+  Videos card takes the frames from a file in the browser. Same tokens and answers as Liquid's code
+  (d1-Omni-2B within 0.02; d1-2B one estimate's 10% point off with the 4-bit weights).
 - Branch `xbox-disk-probe`: models on a USB drive plugged into the Xbox (`-m` in `pithos.args`,
   found in the `models` folder of any drive, the uploaded model used when the drive is missing;
   `deploy.py use-drive`); `--stream-experts MB`, the routed experts read from the file when needed;

@@ -40,7 +40,7 @@
 | **Runs a 13.5 GB model on 16 GB of RAM** | experts stream from disk, the hot ones live in a 4 GB GPU |
 | **Agents included** | Pandora in the browser, and a terminal agent that runs commands, fixes code and checks its own work |
 | **Hears and speaks** | with LFM3-Audio-2B: transcription and translation in 18 languages, streamed speech (WAV, PCM, MP3) and voice conversations on the `/talk` page ([speech](#lfm3-audio-2b-speech-input-and-output-experimental)) |
-| **Decides** | with d1-2B: typed answers about a text, a JSON record or a photo, each with its probability, in one pass and about a second; with d1-Omni-2B also about a recording, and to spoken questions; try them on the `/decide` page ([d1-2B](#d1-2b-decisions-experimental), [d1-Omni-2B](#d1-omni-2b-decisions-that-also-hear-experimental)) |
+| **Decides** | with d1-2B: typed answers about a text, a JSON record, a photo or a video, each with its probability, in one pass and about a second; with d1-Omni-2B also about a recording, and to spoken questions; try them on the `/decide` page ([d1-2B](#d1-2b-decisions-experimental), [d1-Omni-2B](#d1-omni-2b-decisions-that-also-hear-experimental)) |
 | **Runs on an Xbox** | an OpenAI-compatible server for your home network, on the console's GPU: on an Xbox One S 29.5 tok/s generation with LFM3-1.7B, on an Xbox Series S (experimental) 64-90 tok/s with LFM3-Audio-2B; you talk to it through the controller's headset ([Xbox One and Series S](#xbox-one-and-series-s)) |
 
 Pithos is an inference engine written from scratch in C11 with **no dependencies**: no external
@@ -582,6 +582,16 @@ questions are read together after their state, as the model was trained (`--set-
 `"set_size"` in the request; 1: each question in its own pass, as llama.cpp reads them). The model is
 not meant for questions that need knowledge the state does not hold.
 
+**Videos** go in `files` as their frames, `{"type": "video", "frames": ["data:image/jpeg;base64,...",
+...], "fps": 30}`: PNG or JPEG pictures of one size and the rate they were taken at (from the command
+line, also file paths). Pithos has no video decoder. It picks the frames as Liquid's processor does,
+2 a second evenly over the clip (at least 4; at most 768, 384 for d1-Omni-2B), and reads them in
+pairs: each pair is one picture's worth of tokens after its time (`<1.2 seconds>`). Frames are not
+capped like pictures, so a long or large video takes many tokens: 80 per second at 320 x 240. On the
+`/decide` page a **Videos** card takes video files (MP4, WebM and whatever else the browser plays)
+and takes their frames in the browser, 2 a second (at most 64, 512 pixels across); the soundtrack
+is not heard.
+
 `bash build.sh --download-model=d1-2b` fetches both files (1.1 GB and 0.4 GB, license LFM1.0). On a
 discrete NVIDIA GPU the whole pass runs on Vulkan, the vision encoder too:
 
@@ -597,7 +607,10 @@ a box edge 2.8% of the picture off and estimates over 100+ values, whose 10% and
 the 4-bit weights (the distributions agree within 0.05); probabilities within 0.011 of llama.cpp's.
 The pictures decode and resize to the same pixels as Python's (PIL and torchvision), the vision
 encoder's outputs are within 1e-5 of Liquid's float32 ones, and the value parser gives the same
-results as Liquid's `parsing.py` on 52,000 test cases.
+results as Liquid's `parsing.py` on 52,000 test cases. Videos (a square crossing the frame, a light
+changing color, an odd number of frames) give the same tokens as Liquid's code, with the vision
+encoder's outputs for each frame pair within 1e-6 of its float32 ones, and the same answers except
+one estimate's 10% point (the 4-bit weights again).
 
 | File | Bytes | SHA-256 |
 |---|---:|---|
@@ -644,12 +657,15 @@ text and single boxes, and better calibrated.
 | 6 questions over a text (288 tokens) | 0.9–1.0 s | 4.6–5.6 s |
 | an 11-second recording and 3 questions | 1.2 s | 5.1–5.2 s |
 | 3 questions, 2 of them spoken, over a text | 0.8 s | 3.7 s |
+| a 4-second 320 x 240 video (8 frames) and 3 questions | 3.6–3.8 s | 17.4–17.7 s |
 
 Validated against Liquid's own Python code (bf16) on a text, beeps, a speech, a spoken complaint,
-spoken questions and a picture: the same tokens for every request (so the same
-number of audio tokens and the same markup), the same answers to every question (choices, texts and
-their spans, numbers, boxes), probabilities within 0.01. The model's calibration tables are read
-from its GGUF file. Videos are not read yet (send their frames as pictures).
+spoken questions, a picture and three videos (one before a recording): the same tokens for every
+request (so the same number of audio tokens, the same frame times and the same markup), the same
+answers to every question (choices, texts and their spans, numbers, boxes), probabilities within
+0.01 (0.02 with videos); the vision encoder's outputs for a frame pair are within 1e-5 of Liquid's
+float32 ones. The model's calibration tables are read from its GGUF file. Videos follow the d1-2B
+rules above.
 
 | File | Bytes | SHA-256 |
 |---|---:|---|
@@ -1261,8 +1277,8 @@ dependency-free HTTP server (Winsock / POSIX sockets) with:
     `chat_template_kwargs.preserve_thinking`, the reasoning controls described below;
   - `POST /v1/completions` and `GET /v1/models`;
   - with a decision model ([d1-2B](#d1-2b-decisions-experimental), [d1-Omni-2B](#d1-omni-2b-decisions-that-also-hear-experimental)),
-    `POST /v1/systemone` instead of the chat endpoints: named questions over a state, its pictures and
-    (d1-Omni) its recordings, llama-server's format; `GET /props` says `"decision": true` (and
+    `POST /v1/systemone` instead of the chat endpoints: named questions over a state, its pictures,
+    videos (as frames) and (d1-Omni) recordings, llama-server's format; `GET /props` says `"decision": true` (and
     `modalities.vision` and `modalities.audio` when the projector is loaded);
   - like llama-server, also `GET /health`, `GET /props`, `POST /tokenize`, `POST /apply-template`
     and the `timings` / `prompt_progress` fields (`return_progress: true`);
@@ -1872,8 +1888,9 @@ for each of the 30 convolution layers.
   against `python tests/values_ref.py parsing.py CASES.json` (the same lines); `python
   tests/image_ref.py build\test_image.exe FOLDER [W H ...]`: every picture of a folder decoded and
   resized against PIL; `python tests/test_systemone.py pithos.exe d1-2B.gguf REQUEST.json...`:
-  `/v1/systemone` (which it starts) against `--decide`, and its refusals; with d1-Omni-2B, the
-  requests' recordings go as data URLs and their spoken questions as `input_audio` parts.
+  `/v1/systemone` (which it starts) against `--decide`, and its refusals; the requests' video
+  frames go as data URLs, and with d1-Omni-2B their recordings too and their spoken questions as
+  `input_audio` parts.
 - `python tests/test_server.py` (with the server running): template against Jinja2, answers,
   streaming, prompt reuse across turns, tool calls, completions, stop strings, errors.
 - `python tests/versus.py [ROUNDS] [llama.cpp|llama.cpp-cuda]`: head-to-head with llama-server
@@ -1954,8 +1971,9 @@ Planned improvements, in order of priority, are in [ROADMAP.md](ROADMAP.md).
   other languages go through transcription and speech synthesis. In a spoken conversation the
   model hears the last three exchanges again at each turn (their audio is not kept in the prompt
   cache). Pictures are read by the decision models d1-2B and d1-Omni-2B only; the chat models take none.
-- d1-2B and d1-Omni-2B: pictures as PNG or JPEG (no WebP, no YCCK JPEG test file); no videos yet
-  (Liquid's own code takes them); a large picture (1.6 megapixels, d1's cap) takes about 10 s on the
+- d1-2B and d1-Omni-2B: pictures as PNG or JPEG (no WebP, no YCCK JPEG test file); videos as
+  their frames only (no video decoder: the `/decide` page takes the frames in the browser), without
+  their soundtrack; a large picture (1.6 megapixels, d1's cap) takes about 10 s on the
   reference laptop, most of it the vision encoder's attention and convolutions. d1-2B's calibration
   tables are embedded in Pithos (its GGUF file has only the temperature); d1-Omni-2B's are read from
   its GGUF file. d1-Omni-2B hears recordings as WAV only (the `/decide` page converts other formats);

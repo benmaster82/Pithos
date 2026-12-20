@@ -28,4 +28,13 @@ int vision_size(int w, int h, int max_pixels, int *rw, int *rh);
  * processor's pixel_values), PREFIX.tower and PREFIX.features. */
 float *vision_embed(Vision *v, const Image *im, int max_pixels, int *n_tokens, char *err, int errlen);
 
+/* The size every frame of a video of `frames` sampled frames, each w x h, is read at
+ * (video_processing_lfm3_vl.py smart_resize: multiples of 32, its pixel range over all the
+ * frames). 0 when its aspect ratio is beyond 200. */
+int vision_video_size(int frames, int w, int h, int *rw, int *rh);
+
+/* The embeddings of a video's pair of consecutive frames (the second a copy of the first at an odd
+ * end), resized to rw x rh: one per 32 x 32 block, as vision_embed. */
+float *vision_embed_pair(Vision *v, const Image *a, const Image *b, int rw, int rh, int *n_tokens);
+
 #endif

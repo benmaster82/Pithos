@@ -1267,7 +1267,7 @@ static float *read_clip(Audio *au, const Json *j, int allow_paths, int *nt, char
     float *pcm = NULL;
     if (!strncmp(j->s, "data:", 5)) {
         const char *comma = strchr(j->s, ',');
-        if (!strncmp(j->s, "data:video", 10)) { snprintf(err, errlen, "videos are not read yet: send their frames as pictures"); return NULL; }
+        if (!strncmp(j->s, "data:video", 10)) { snprintf(err, errlen, "a video's file is not read: send its frames, {\"type\": \"video\", \"frames\": [pictures], \"fps\": their rate}"); return NULL; }
         if (strncmp(j->s, "data:audio", 10) || !comma || !strstr(j->s, ";base64")) { snprintf(err, errlen, CLIP_HELP); return NULL; }
         pcm = wav_b64(comma + 1, j->len - (int)(comma + 1 - j->s), &ns, err, errlen);
     } else if (allow_paths) pcm = audio_read_wav(j->s, &ns, err, errlen);
@@ -1280,6 +1280,98 @@ static void add_clip_markup(Buf *o, int nt) {
     buf_add(o, "<|vision_start|>", -1);
     for (int k = 0; k < nt; k++) buf_add(o, "<|audio|>", -1);
     buf_add(o, "<|vision_end|>", -1);
+}
+
+/* a frame's time, as Python's format(t, ".1f") writes it: the nearest tenth, a tie (exact in binary) to even */
+static void put_tenths(Buf *o, double t) {
+    const double p = 10 * t, e = fma(10, t, -p);   /* 10 t exactly: p + e */
+    long long k = (long long)floor(p);
+    double d = p - ((double)k + 0.5);
+    if (d == 0) d = e;
+    if (d > 0 || (d == 0 && (k & 1))) k++;
+    char s[48];
+    snprintf(s, sizeof(s), "%lld.%d", k / 10, (int)(k % 10));
+    buf_add(o, s, -1);
+}
+
+#define VIDEO_HELP "a video is {\"type\": \"video\", \"frames\": [its frames as pictures: \"data:image/jpeg;base64,...\"], \"fps\": their rate}"
+
+/* one video of the request (video_processing_lfm3_vl.py, processing_lfm3_omni.py): its frames sampled at
+ * 2 a second (at least 4, at most max_frames, evenly over the clip), in pairs, each pair <t seconds> then
+ * a picture's markup of <|video|> tokens, all between the span pair; t is the middle of the pair's frames
+ * (old: d1-2B's processor averages the two times, d1-Omni's divides their sum). The embeddings of its
+ * <|video|> tokens (caller frees), its markup into o. */
+static float *read_video(Vision *vis, int D, const Json *j, int allow_paths, int max_frames, int old, Buf *o, int *nt, char *err,
+                         int errlen) {
+    const Json *fr = json_get(j, "frames"), *fj = json_get(j, "fps");
+    if (!fr || fr->t != J_ARR || !fr->n || !fj || fj->t != J_NUM || !(fj->num > 0) || !isfinite(fj->num)) {
+        snprintf(err, errlen, VIDEO_HELP);
+        return NULL;
+    }
+    const double fps = fj->num;
+    const int total = fr->n;
+    int num = (int)(total / fps * 2.0);
+    if (num < 4) num = 4;
+    if (num > max_frames) num = max_frames;
+    if (num > total) num = total;
+    const Json **all = (const Json **)malloc(sizeof(Json *) * (size_t)total);
+    int i = 0;
+    for (const Json *f = fr->child; f; f = f->next) all[i++] = f;
+    int *idx = (int *)malloc(sizeof(int) * (size_t)(num + 1));
+    for (i = 0; i < num; i++)   /* np.linspace(0, total - 1, num).round() */
+        idx[i] = i == num - 1 ? total - 1 : (int)nearbyint(i * ((double)(total - 1) / (num > 1 ? num - 1 : 1)));
+    if (num & 1) idx[num] = idx[num - 1];
+    const int groups = (num + 1) / 2;
+    float *emb = NULL;
+    int n_emb = 0, rw = 0, rh = 0, w0 = 0, h0 = 0, ok = 1;
+    Image a = { 0 }, b = { 0 };
+    buf_add(o, "<|vision_start|>", -1);
+    for (int g = 0; g < groups && ok; g++) {
+        char e[200];
+        for (int f = 0; f < 2 && ok; f++) {
+            Image *im = f ? &b : &a;
+            const int k = 2 * g + f;
+            if (k >= num) {   /* an odd count: the last frame twice */
+                b = a;
+                b.rgb = (uint8_t *)malloc((size_t)a.w * a.h * 3);
+                memcpy(b.rgb, a.rgb, (size_t)a.w * a.h * 3);
+                break;
+            }
+            if (!(ok = read_picture(all[idx[k]], allow_paths, im, e, sizeof(e)))) { snprintf(err, errlen, "frame %d: %s", idx[k] + 1, e); break; }
+            if (!w0) {
+                w0 = im->w;
+                h0 = im->h;
+                if (!(ok = vision_video_size(num, w0, h0, &rw, &rh))) snprintf(err, errlen, "a video longer than 200 times its width");
+            } else if (im->w != w0 || im->h != h0) {
+                snprintf(err, errlen, "frame %d is %d x %d, frame %d %d x %d: a video's frames have one size", idx[k] + 1, im->w, im->h,
+                         idx[0] + 1, w0, h0);
+                ok = 0;
+            }
+        }
+        if (!ok) break;
+        int n = 0;
+        float *x = vision_embed_pair(vis, &a, &b, rw, rh, &n);
+        image_free(&a);
+        image_free(&b);
+        emb = (float *)realloc(emb, sizeof(float) * (size_t)(n_emb + n) * D);
+        memcpy(emb + (size_t)n_emb * D, x, sizeof(float) * (size_t)n * D);
+        n_emb += n;
+        free(x);
+        const double t = old ? (idx[2 * g] / fps + idx[2 * g + 1] / fps) / 2 : (idx[2 * g] + idx[2 * g + 1]) / (2 * fps);
+        buf_add(o, "<", 1);
+        put_tenths(o, t);
+        buf_add(o, " seconds><|vision_start|>", -1);
+        for (int k = 0; k < n; k++) buf_add(o, "<|video|>", -1);
+        buf_add(o, "<|vision_end|>", -1);
+    }
+    buf_add(o, "<|vision_end|>", -1);
+    image_free(&a);
+    image_free(&b);
+    free(all);
+    free(idx);
+    if (!ok) { free(emb); return NULL; }
+    *nt = n_emb;
+    return emb;
 }
 
 int decide_json(Context *c, const Model *m, const Tokenizer *tk, Vision *vis, Audio *au, const Json *req, int set_size,
@@ -1359,29 +1451,40 @@ int decide_json(Context *c, const Model *m, const Tokenizer *tk, Vision *vis, Au
             buf_add(&markup, "<|vision_end|>", -1);
         }
     }
-    /* the clips, after the pictures: <|audio|> tokens 80 ms each */
+    /* the clips and videos, after the pictures, in order: <|audio|> tokens 80 ms each; a video's frame pairs */
     const Json *files = req ? json_get(req, "files") : NULL;
     if (ok && files && files->t != J_NULL) {
         if (files->t != J_ARR) {
-            snprintf(err, errlen, "\"files\" is a list of clips as data URLs: [\"data:audio/wav;base64,...\"]");
-            ok = 0;
-        } else if (files->n && !au) {
-            snprintf(err, errlen, m->decision == 2 ? "this model hears clips with its audio encoder: an mmproj-*.gguf next to the model, or --mmproj"
-                                                   : "this model takes no audio: d1-Omni-2B hears clips");
+            snprintf(err, errlen, "\"files\" is a list of clips as data URLs (\"data:audio/wav;base64,...\") and videos ({\"type\": "
+                                  "\"video\", \"frames\": [...], \"fps\": 30})");
             ok = 0;
         }
         int n_clip = 0;
         for (const Json *j = ok ? files->child : NULL; j && ok; j = j->next) {
-            char e[200];
+            char e[300];
             int nt = 0;
-            float *x = read_clip(au, j, allow_paths, &nt, e, sizeof(e));
+            float *x;
             n_clip++;
-            if (!(ok = x != NULL)) { snprintf(err, errlen, "file %d: %s", n_clip, e); break; }
+            if (j->t == J_OBJ && !strcmp(json_str(json_get(j, "type"), ""), "video")) {
+                if (!vis) {
+                    snprintf(err, errlen, "file %d: this model sees videos with its vision projector: an mmproj-*.gguf next to the model, or --mmproj",
+                             n_clip);
+                    ok = 0;
+                    break;
+                }
+                x = read_video(vis, D, j, allow_paths, m->decision == 2 ? 384 : 768, m->decision == 1, &markup, &nt, e, sizeof(e));
+                if (!(ok = x != NULL)) { snprintf(err, errlen, "file %d: %s", n_clip, e); break; }
+            } else {
+                x = au ? read_clip(au, j, allow_paths, &nt, e, sizeof(e)) : NULL;
+                if (!au) snprintf(e, sizeof(e), m->decision == 2 ? "this model hears clips with its audio encoder: an mmproj-*.gguf next to the model, or --mmproj"
+                                                                 : "this model takes no audio: d1-Omni-2B hears clips");
+                if (!(ok = x != NULL)) { snprintf(err, errlen, "file %d: %s", n_clip, e); break; }
+                add_clip_markup(&markup, nt);
+            }
             emb = (float *)realloc(emb, sizeof(float) * (size_t)(n_emb + nt) * D);
             memcpy(emb + (size_t)n_emb * D, x, sizeof(float) * (size_t)nt * D);
             n_emb += nt;
             free(x);
-            add_clip_markup(&markup, nt);
         }
     }
     for (i = 0; ok && i < nq; i++)
@@ -1390,7 +1493,7 @@ int decide_json(Context *c, const Model *m, const Tokenizer *tk, Vision *vis, Au
                      q[i].name, n_img);
             ok = 0;
         }
-    const int img_id = tok_find(tk, "<|image|>"), aud_id = tok_find(tk, "<|audio|>");
+    const int img_id = tok_find(tk, "<|image|>"), aud_id = tok_find(tk, "<|audio|>"), vid_id = tok_find(tk, "<|video|>");
 
     /* the prefix: everything before the first question; the state as rendered (a read's context) */
     Buf pre = { 0 }, text = { 0 };
@@ -1501,7 +1604,7 @@ int decide_json(Context *c, const Model *m, const Tokenizer *tk, Vision *vis, Au
                 if (q[g0 + k].vn) memcpy(seq + (size_t)at * D, q[g0 + k].vemb, sizeof(float) * (size_t)q[g0 + k].vn * D);
         }
         for (int t = 0, k = 0; n_seq && t < n; t++)
-            if ((ids[t] == img_id || ids[t] == aud_id) && k < n_seq) ids[t] = -1 - k++;
+            if ((ids[t] == img_id || ids[t] == aud_id || ids[t] == vid_id) && k < n_seq) ids[t] = -1 - k++;
         ctx_set_embeds(c, n_seq ? seq : NULL, n_seq);
         if (ok && !ctx_decide(c, ids, n, grp, rows, nr, lg, hrows, nh, hid, group_reads ? ps.width : 0, keys)) {
             snprintf(err, errlen, "the state and its questions take %d tokens, more than the batch holds (see --ctx)", n);
