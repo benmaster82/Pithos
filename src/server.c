@@ -69,7 +69,7 @@ typedef struct {
     int lfm3;                   /* LFM3 template: XML tool calls, <tools> block, <think></think> on past turns */
     int qwen;                   /* Qwen3.5 / 3.6 template (render_chat_qwen), XML tool calls as LFM3; Qwen4 too */
     int qwen4;                  /* Qwen4's template (render_chat_qwen4) */
-    int reasons;                /* template_reasons: 0 for LFM3-Audio (no reasoning blocks) */
+    int reasons;                /* template_reasons: 0 for LFM3-Audio and dense LFM2.5 (no reasoning) */
     int omni;                   /* template_omni: LFM3-Omni */
     int t_audio, t_think_start, t_audio_out, t_text_end, t_mixed_start, t_audio_start, t_image, t_video;
     /* Inkling 2: its blocks' header, content kinds and end (render_chat_inkling, on_token) */
@@ -1802,9 +1802,14 @@ int chat_family(const Model *m) {
 }
 
 int template_reasons(const Model *m) {
-    if (strcmp(m->arch, "lfm3")) return 1;   /* LFM2.5: no switch in the template, but it reasons */
     uint64_t tl;
     const char *tpl = gguf_get_str(&m->gguf, "tokenizer.chat_template", &tl);
+    if (!strcmp(m->arch, "lfm2")) {
+        if (m->n_expert > 0) return 1;   /* LFM2.5 MoE (8B-A1B, 24B-A2B): reasoning models */
+        /* LFM2.5-2.6B opens a think tag in its template; dense 230M/350M do not reason */
+        return tpl && find_in(tpl, (int)tl, "assistant\\n<think>") != NULL;
+    }
+    if (strcmp(m->arch, "lfm3")) return 1;   /* LFM2.5: no switch in the template, but it reasons */
     return !tpl || find_in(tpl, (int)tl, "enable_thinking") != NULL;
 }
 
@@ -2367,10 +2372,10 @@ static int parse_params(Gen *g, const Json *body, char *err, int errlen) {
     return 1;
 }
 
-/* LFM2.5 with its reasoning off (an empty <think></think>) loses the thread on very short messages:
- * "Hi" got answers to questions nobody asked (a polygon's angles, the divisors of 2020) in about
- * half of the tries on LFM2.5-8B, at any temperature but 0. Off gives it this many tokens of
- * reasoning instead, enough for a greeting or a simple request. */
+/* Reasoning LFM2.5 with its reasoning off loses the thread on very short messages: "Hi" got
+ * answers to questions nobody asked in about half of the tries on LFM2.5-8B, at any temperature
+ * but 0. Off gives it this many tokens of reasoning instead, enough for a greeting or a simple
+ * request. Dense LFM2.5 (230M, 350M) does not reason and keeps reasoning off. */
 #define LFM2_MIN_THINK 128
 
 static int request_think_asked(const Json *body);
@@ -2378,13 +2383,14 @@ static int request_think_asked(const Json *body);
 /* Reasoning for this request (see request_think_asked) */
 static int request_think(const Json *body) {
     const int budget = request_think_asked(body);
-    return budget == THINK_OFF && chat_family(S.m) == CHAT_LFM2 ? LFM2_MIN_THINK : budget;
+    return budget == THINK_OFF && S.reasons && chat_family(S.m) == CHAT_LFM2 ? LFM2_MIN_THINK : budget;
 }
 
 /* What the request asks for: "thinking_budget" (tokens, 0 = off), then
  * chat_template_kwargs.enable_thinking=false, then "reasoning_effort" or "reasoning":{"effort"},
  * else the server default. */
 static int request_think_asked(const Json *body) {
+    if (chat_family(S.m) == CHAT_LFM2 && !S.reasons) return THINK_OFF;   /* dense LFM2.5 does not reason */
     const Json *v = json_get(body, "thinking_budget");
     if (v && v->t == J_NUM) return v->num > 0 ? (int)v->num : THINK_OFF;
     const Json *kw = json_get(json_get(body, "chat_template_kwargs"), "enable_thinking");
@@ -2610,7 +2616,13 @@ static void handle_completion(Conn *c, const Json *body) {
     parse_params(&g, body, err, sizeof(err));
     Toks t = { 0 };
     toks_text(&t, prompt, -1);
-    if (t.n == 0) toks_push(&t, tok_bos(S.tk));
+    if (t.n == 0) {
+        toks_push(&t, tok_bos(S.tk));
+    } else if (S.m->add_bos && t.v[0] != tok_bos(S.tk)) {
+        toks_push(&t, 0);
+        memmove(t.v + 1, t.v, sizeof(int) * (size_t)(t.n - 1));
+        t.v[0] = tok_bos(S.tk);
+    }
     g.n_prompt = t.n;
     if (t.n >= ctx_n_ctx(S.ctx)) {
         send_error(c, 400, "exceed_context_size_error", "the prompt exceeds the context size");
@@ -3285,6 +3297,7 @@ void server_attach(const ServerConfig *cfg, Model *m, Context *ctx, Tokenizer *t
     S.qwen = CHAT_IS_QWEN(chat_family(m));
     S.qwen4 = chat_family(m) == CHAT_QWEN4;
     S.reasons = template_reasons(m);
+    if (chat_family(m) == CHAT_LFM2 && !S.reasons) S.cfg.think_budget = THINK_OFF;
     S.omni = template_omni(m);
     S.t_tc_start = tok_find(tk, S.lfm3 || S.qwen ? "<tool_call>" : "<|tool_call_start|>");
     S.t_tc_end = tok_find(tk, S.lfm3 || S.qwen ? "</tool_call>" : "<|tool_call_end|>");

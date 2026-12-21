@@ -609,9 +609,17 @@ static int feed(Engine *e, const int *ids, int n) {
     return 1;
 }
 
-static int feed_text(Engine *e, const char *text) {
+static int feed_text_ex(Engine *e, const char *text, int add_bos) {
     int n;
     int *ids = encode(e->tk, text, &n);
+    if (add_bos && (n == 0 || ids[0] != tok_bos(e->tk))) {
+        int *x = (int *)malloc(sizeof(int) * (size_t)(n + 1));
+        x[0] = tok_bos(e->tk);
+        memcpy(x + 1, ids, sizeof(int) * (size_t)n);
+        free(ids);
+        ids = x;
+        n++;
+    }
     /* each placeholder stands for its embeddings: token ids -1, -2... (ctx_set_embeds), in order */
     for (int i = 0; i < n && e->ph_used < e->n_ph; i++) {
         if (ids[i] != e->ph_tok[e->ph_used]) continue;
@@ -631,6 +639,8 @@ static int feed_text(Engine *e, const char *text) {
     free(ids);
     return ok;
 }
+
+static int feed_text(Engine *e, const char *text) { return feed_text_ex(e, text, 0); }
 
 /* Generate until end-of-turn. `in_think`: generation starts inside a <think> block.
  * Returns the generated text (caller frees); *last receives the stop token (or -1). */
@@ -1258,7 +1268,7 @@ static int real_main(int argc, char **argv) {
     e.ik = chat_family(&m) == CHAT_INKLING;
     e.tok_ik_think = tok_find(tk, "<|content_thinking|>");
     e.tok_ik_text = tok_find(tk, "<|content_text|>");
-    if (template_omni(&m)) a.think_budget = THINK_OFF;   /* LFM3-Omni does not reason */
+    if (template_omni(&m) || (chat_family(&m) == CHAT_LFM2 && !template_reasons(&m))) a.think_budget = THINK_OFF;
     sampler_init(&e.smp, &a.sp, m.n_vocab);
     {
         int sp[4];
@@ -1619,7 +1629,7 @@ static int real_main(int argc, char **argv) {
         }
         free(ids);
     } else if (a.raw) {
-        if (!feed_text(&e, a.prompt)) {
+        if (!feed_text_ex(&e, a.prompt, m.add_bos)) {
             fprintf(stderr, ctx_lost(ctx) ? "the prompt was lost with the GPU\n" : "prompt too long for the context\n");
             return 1;
         }
