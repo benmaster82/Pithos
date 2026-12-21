@@ -1770,7 +1770,15 @@ IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS, F16, F32. BF16, Q2_K, Q3_K, IQ1_M and MXFP4 are 
 `qwen35moe` and `inkling2_loop` architectures load too (Qwen3.6, Inkling 2 Mini; the latter also as
 Unsloth's IQ files). GPU acceleration of the LFM models needs Q4_K / Q6_K weights (the Q4_K_M files;
 a Q4_0 file runs on the CPU): MoE models keep their hot experts and dense layers in VRAM, dense
-models (LFM3) all their layers. Validated so far: LFM2.5-24B-A2B, LFM2.5-8B-A1B and LFM3-1.7B.
+models (LFM3, LFM2.5-230M / 350M / VL-450M) all their layers. Validated so far: LFM2.5-24B-A2B,
+LFM2.5-8B-A1B and LFM3-1.7B.
+
+Dense LFM2.5 models (230M, 350M, and VL-450M for text; no vision projector) do not reason: the
+server and `--reasoning` keep reasoning off for them, while the MoE models and the 2.6B
+(whose template opens with a think tag) are treated as reasoning. GGUFs that declare
+`attention.causal = false` -- bidirectional encoders such as LFM2.5-Encoder-230M and
+LFM2.5-Encoder-350M -- are rejected with a clear message, because Pithos has no masked-token
+or embedding mode. Use llama.cpp (`--embeddings --pooling none`) for those.
 
 `lfm3` adds to LFM2: an RMSNorm on the output of every block before the residual sum (sandwich
 norm), a sigmoid gate per head on the attention output, sliding-window attention (256 tokens) on 5
@@ -1965,6 +1973,10 @@ for each of the 30 convolution layers.
   CPU): 30.52 vs 30.34, a gap like LFM3-1.7B's on the same text (16.15 vs 16.00). On short texts
   (about 1,000 tokens) MoE perplexity moves by ±2% with rounding alone (scalar against AVX2
   kernels), so compare on longer ones.
+- LFM2.5-230M (Q4_K_M), measured: perplexity against `llama-perplexity` b13360 (CPU) on 765
+  tokens of this README (512-token windows, 3 chunks): 12.96 vs 12.99. Chat, `--reasoning off`
+  / `high` and raw completions work; `--gpu opencl --gpu-device 0` on an Apple M1 Max keeps all
+  layers in VRAM (`--bench 128,64`: 985 tok/s prompt, 160 tok/s generation, warm).
 - d1-2B: the [d1-2B section](#d1-2b-decisions-experimental). `build\test_values.exe CASES.json`
   against `python tests/values_ref.py parsing.py CASES.json` (the same lines); `python
   tests/image_ref.py build\test_image.exe FOLDER [W H ...]`: every picture of a folder decoded and
@@ -2025,7 +2037,9 @@ for each of the 30 convolution layers.
 Planned improvements, in order of priority, are in [ROADMAP.md](ROADMAP.md).
 
 - Only the `lfm2` / `lfm2moe` / `lfm3` architectures, plus `qwen35moe` and `inkling2_loop`
-  (experimental), and LFM3's decision model d1 with its vision projector. Formats: the K-quants Q4_K to Q6_K, Q8_0, Q5_0, Q4_0, NVFP4, the IQ2 / IQ3 / IQ4
+  (experimental), and LFM3's decision model d1 with its vision projector. Bidirectional
+  encoders (`lfm2.attention.causal = false`, such as LFM2.5-Encoder-230M / 350M) are not
+  supported: Pithos is causal and has no embeddings or fill-mask endpoint. Formats: the K-quants Q4_K to Q6_K, Q8_0, Q5_0, Q4_0, NVFP4, the IQ2 / IQ3 / IQ4
   codebooks, F16 and F32; on the GPU, for the LFM models, only Q4_K and Q6_K. With OpenCL only decoding runs on the GPU, and the prompt
   is read on the CPU. Direct3D 12 runs the whole forward pass of dense models only: for MoE models
   it takes just the prompt matmuls. `--ppl` (logits of every token) uses its matmuls-only path.
