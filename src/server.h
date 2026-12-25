@@ -64,6 +64,9 @@ int template_omni(const Model *m);
  * for LFM3-Omni; and the opening of the assistant turn after audio or with the reasoning off. */
 const char *audio_markup(int omni);
 const char *plain_prompt(int omni);
+/* An embedding model's tokens of a text: BOS first (its vector is that token's state), then the
+ * text, cut to max tokens as sentence-transformers cuts it (*cut 1 then). The caller frees. */
+int *embed_tokens(const Tokenizer *tk, const Model *m, const char *text, int max, int *n, int *cut);
 
 /* Serves until the process is terminated. Returns non-zero if the socket cannot be opened. */
 int server_run(const ServerConfig *cfg, Model *m, Context *ctx, Tokenizer *tk, PCache *pc);

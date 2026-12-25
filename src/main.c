@@ -35,7 +35,7 @@
 #define VERSION "0.9.5"
 
 typedef struct {
-    const char *model, *prompt, *system, *kernels, *tokenize, *ppl, *decide;
+    const char *model, *prompt, *system, *kernels, *tokenize, *ppl, *decide, *embed;
     int set_size;                   /* --set-size: questions read together after a state (d1) */
     const char *audio, *mmproj;     /* --audio WAV and its LFM3-Audio / LFM3-Omni projector */
     const char *image[8];           /* --image: pictures (LFM3-Omni) */
@@ -136,13 +136,14 @@ static int *encode(const Tokenizer *tk, const char *text, int *n_out) {
     return ids;
 }
 
-typedef struct { char path[16][512]; int n; const char *dir; } FoundModels;
+typedef struct { char path[16][512]; int n; const char *dir; int embed; } FoundModels;
 
 static void collect_gguf(const char *name, void *u) {
     FoundModels *f = (FoundModels *)u;
     const size_t l = strlen(name);
     if (l <= 5 || strcmp(name + l - 5, ".gguf")) return; /* also skips unfinished *.gguf.part */
     if (!strncmp(name, "mmproj", 6)) return;            /* a projector, not a model */
+    if (!strstr(name, "-Embedding-") != !f->embed) return;   /* embedding models only for --embed */
     if (f->n < 16) snprintf(f->path[f->n], sizeof(f->path[0]), "%s/%s", f->dir, name);
     f->n++;
 }
@@ -186,20 +187,22 @@ static int find_mmproj(const char *model, const char *given, char *out, int cap)
     return 1;
 }
 
-/* Without -m: the reference model if it is there, otherwise the only GGUF in the model folders.
+/* Without -m: the reference model if it is there, otherwise the only GGUF in the model folders
+ * (with --embed the only embedding model, *-Embedding-*, which the others leave out).
  * With several, or none, it says what it found and returns NULL. */
-static const char *default_model_path(void) {
+static const char *default_model_path(int embed) {
     static const char *dirs[] = { "models", "../models", "../../models" };
     static const char *ref = "LFM2.5-24B-A2B-Q4_K_M.gguf";
     static char path[512];
     const int nd = (int)(sizeof(dirs) / sizeof(dirs[0]));
-    for (int i = 0; i < nd; i++) {
+    for (int i = 0; !embed && i < nd; i++) {
         snprintf(path, sizeof(path), "%s/%s", dirs[i], ref);
         FILE *f = fopen(path, "rb");
         if (f) { fclose(f); return path; }
     }
     static FoundModels found;
     found.n = 0;
+    found.embed = embed;
     for (int i = 0; i < nd; i++) {
         found.dir = dirs[i];
         dir_list(dirs[i], collect_gguf, &found);
@@ -215,6 +218,10 @@ static const char *default_model_path(void) {
         fprintf(stderr, "no -m given and %d models found; choose one:\n", found.n);
         for (int i = 0; i < found.n && i < 16; i++) fprintf(stderr, "  -m %s\n", found.path[i]);
         if (found.n > 16) fprintf(stderr, "  ...\n");
+    } else if (embed) {
+        fprintf(stderr, "no embedding model (*-Embedding-*.gguf) found in models/ (also looked in ../models and ../../models).\n"
+                        "Download LFM2.5-Embedding-350M (README; on Linux: bash build.sh --download-model=lfm2.5-embedding)\n"
+                        "or pass its path with -m PATH.\n");
     } else {
         fprintf(stderr, "no model found in models/ (also looked in ../models and ../../models).\n"
                         "Download one (README: \"Downloading the model\"; on Linux: bash build.sh --list-models)\n"
@@ -292,6 +299,8 @@ static void usage(void) {
         "      --ppl FILE          perplexity of FILE in chunks of -c tokens (llama-perplexity method)\n"
         "      --decide FILE       a decision model (d1): answer the request in FILE (JSON: state, questions)\n"
         "      --set-size N        d1: questions read together after their state (default 16; 1: one a pass)\n"
+        "      --embed TEXT        an embedding model: print the vector of TEXT (JSON array, length 1);\n"
+        "                          start it with \"query: \" or \"document: \" as its model card says\n"
         "      --stats             print timing breakdown after each answer\n"
         "\nserver (OpenAI-compatible API + web chat):\n"
         "      --server            start the HTTP server instead of the terminal chat\n"
@@ -520,6 +529,7 @@ static int parse_args(int argc, char **argv, Args *a) {
         else if (!strcmp(s, "--ids")) a->ids = 1;
         else if (!strcmp(s, "--ppl")) a->ppl = NEXT();
         else if (!strcmp(s, "--decide")) a->decide = NEXT();
+        else if (!strcmp(s, "--embed")) a->embed = NEXT();
         else if (!strcmp(s, "--set-size")) a->set_size = atoi(NEXT());
         else if (!strcmp(s, "--stats")) a->stats = 1;
         else if (!strcmp(s, "-v") || !strcmp(s, "--verbose")) a->verbose = 1;
@@ -1092,7 +1102,7 @@ static int real_main(int argc, char **argv) {
     const char *kn = quant_init(a.kernels);
     if (!a.threads) a.threads = si.n_physical;
     if (a.tools_list || a.tool_name) return tools_cli(&a);
-    if (!a.model) a.model = default_model_path();
+    if (!a.model) a.model = default_model_path(a.embed != NULL);
     if (!a.model) return 1; /* default_model_path said why */
 
     fprintf(stderr, "Pithos %s | CPU: %s | %d core / %d thread | RAM %.1f GB (%.1f GB free)\n", VERSION,
@@ -1170,6 +1180,20 @@ static int real_main(int argc, char **argv) {
         /* a state and its questions are read in one chunk */
         if (!a.ctx_set) a.n_ctx = a.server ? 8192 : 4096;
         a.n_batch = a.n_ctx;
+    }
+    if (a.embed && !m.embedding) { fprintf(stderr, "error: --embed needs an embedding model (LFM2.5-Embedding)\n"); return 1; }
+    if (m.embedding) {
+        if (!a.embed && !a.server) {
+            fprintf(stderr, "error: %s is an embedding model: it answers --embed TEXT or the server's /v1/embeddings\n", a.model);
+            return 1;
+        }
+        /* a text is read in one chunk, up to the model card's 512 tokens; on the CPU */
+        if (!a.ctx_set) a.n_ctx = 512;
+        a.n_batch = a.n_ctx;
+        if (a.gpu_use) fprintf(stderr, "GPU: not used by an embedding model (it runs on the CPU)\n");
+        a.gpu_auto = 0;
+        a.gpu_use = 0;
+        a.gpu_device = -1;
     }
     if (a.n_ctx > m.n_ctx_train) a.n_ctx = m.n_ctx_train;
     if (m.xc) {
@@ -1257,6 +1281,25 @@ static int real_main(int argc, char **argv) {
     char gpu_names[64];
     snprintf(gpu_names, sizeof(gpu_names), "%s%s%s%s%s", gpu ? "OpenCL" : "", gpu && (dx || vk) ? " + " : "",
              dx ? "Direct3D 12" : "", vk ? "Vulkan" : "", gpu || dx || vk ? "" : "no");
+
+    if (a.embed) {
+        int n, cut;
+        int *ids = embed_tokens(tk, &m, a.embed, ctx_n_ctx(ctx), &n, &cut);
+        float *v = (float *)malloc(sizeof(float) * (size_t)m.dim);
+        const double te = time_sec();
+        if (!ctx_embed(ctx, ids, n, v)) { fprintf(stderr, "error: the text does not fit the context\n"); return 1; }
+        const double dt = time_sec() - te;
+        for (int i = 0; i < m.dim; i++) printf("%s%.7g", i ? ", " : "[", v[i]);
+        printf("]\n");
+        fprintf(stderr, "[embedding: %d tokens%s in %.3f s | %d dimensions]\n", n, cut ? " (the text was cut there)" : "", dt, m.dim);
+        free(v);
+        free(ids);
+        ctx_free(ctx);
+        pool_destroy(pool);
+        tok_free(tk);
+        model_free(&m);
+        return 0;
+    }
 
     Engine e;
     memset(&e, 0, sizeof(e));

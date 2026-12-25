@@ -396,6 +396,8 @@ print_run_hints() {
                 printf '  ./build/pithos -p "Hello"   # %s (default model)\n' "${cat_id[i]}"
             elif [[ ${cat_desc[i]} == *--decide* ]]; then   # a decision model answers questions, not prompts
                 printf '  ./build/pithos -m models/%s --server   # %s: questions on http://127.0.0.1:8080/decide\n' "${cat_file[i]}" "${cat_id[i]}"
+            elif [[ ${cat_desc[i]} == *--embed* ]]; then   # an embedding model gives vectors, not answers
+                printf '  ./build/pithos -m models/%s --embed "query: Hello"   # %s (or --server: /v1/embeddings)\n' "${cat_file[i]}" "${cat_id[i]}"
             else
                 printf '  ./build/pithos -m models/%s -p "Hello"   # %s\n' "${cat_file[i]}" "${cat_id[i]}"
             fi

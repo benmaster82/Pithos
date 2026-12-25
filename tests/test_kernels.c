@@ -175,6 +175,29 @@ int main(int argc, char **argv) {
             ok &= good && worst < 1e-6;
             free(data);
         }
+    /* F16 rows against 4 float rows at once (F16 embedding models): the same bits as 4 dot_f16_f32 */
+    for (int ki = 1; ki < nk; ki++) {
+        const int lens[] = { 1024, 4608, 1000, 7 };
+        for (size_t li = 0; ks[ki].dot4_f16_f32 && li < sizeof(lens) / sizeof(lens[0]); li++) {
+            const int n = lens[li];
+            const size_t bs = (size_t)n + 3;
+            f16_t *a = malloc(sizeof(f16_t) * (size_t)n);
+            float *b = malloc(sizeof(float) * 4 * bs), o4[4];
+            unsigned s = 17u + (unsigned)n;
+            for (int j = 0; j < n; j++) { s = s * 1664525u + 1013904223u; a[j] = f32_to_f16((float)(int)(s >> 16) / 32768.f - 1.f); }
+            for (size_t j = 0; j < 4 * bs; j++) { s = s * 1664525u + 1013904223u; b[j] = (float)(int)(s >> 16) / 16384.f - 2.f; }
+            ks[ki].dot4_f16_f32(a, b, bs, n, o4);
+            int same = 1;
+            for (int k = 0; k < 4; k++) {
+                const float o = ks[ki].dot_f16_f32(a, b + k * bs, n);
+                same &= !memcmp(&o, &o4[k], sizeof(float));
+            }
+            printf("%-7s dot4_f16_f32 n=%-5d %s\n", ks[ki].name, n, same ? "OK" : "FAIL");
+            ok &= same;
+            free(a);
+            free(b);
+        }
+    }
     /* fp16 round trip */
     for (float f = -70000.f; f < 70000.f; f += 13.37f) {
         f16_t h = f32_to_f16(f);

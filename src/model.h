@@ -88,6 +88,8 @@ typedef struct {
     int swa_window;                 /* sliding-window size of is_swa layers (tokens, current one included) */
     int add_bos;                    /* tokenizer.ggml.add_bos_token (default 1) */
     int bidir;                      /* attention over the whole chunk, not causal (the LFM3-Audio depth decoder) */
+    int embedding;                  /* an embedding model (attention.causal false, CLS pooling): bidir, the short
+                                     * conv centred on its token, one vector per text (ctx_embed) */
     int n_rot;                      /* RoPE on the first n_rot dims of each head (head_dim: all) */
     int q_gate;                     /* attn_q gives per head [q | gate]: output * sigmoid(gate) (Qwen3.5) */
     int decision;                   /* lfm3.decision.type: a d1 decision model (decide.c), 1 lfm3-d1, 2 lfm3-d1-omni (hears audio) */
@@ -211,6 +213,9 @@ void ctx_set_embeds(Context *c, const float *rows, int n);
 /* The layers over input rows x[n][dim] instead of tokens (CPU); hidden[n][dim] receives the output
  * after the final norm. Returns 0 if the context is full. */
 int ctx_forward_embd(Context *c, const float *x, int n, float *hidden);
+/* An embedding model's vector of a text (CPU) from an empty context, n tokens in one chunk (n <= n_batch):
+ * the first token's hidden state after the final norm, scaled to length 1, in out[dim]. 0 if n does not fit. */
+int ctx_embed(Context *c, const int *tokens, int n, float *out);
 /* A d1 decision pass (CPU) from an empty context over n tokens in one chunk (n <= n_batch):
  * grp[t] is -1 on the state, else the token's question (its tokens contiguous). On full-attention
  * layers a state token sees every token, a question token the state and its own question; the

@@ -739,11 +739,15 @@ int model_load(Model *m, const char *path, char *err, int errlen) {
             m->dtemp[i] = (float)gguf_get_float(g, key, 1.0);
         }
     }
-    /* d1-2B / d1-Omni-2B are lfm3 with attention.causal = false too */
-    if ((!strcmp(m->arch, "lfm2") || !strcmp(m->arch, "lfm2moe")) && gguf_find(g, KEY("attention.causal")) &&
-        !gguf_get_int(g, KEY("attention.causal"), 1)) {
-        snprintf(err, errlen, "encoder model (bidirectional attention) is not supported");
-        goto fail;
+    /* LFM2.5-Embedding: every token sees the whole text; the vector is the first token's state
+     * (llama.cpp's pooling type 2, CLS). d1 is not causal either (its own mask, decision.type). */
+    if (!m->decision && gguf_find(g, KEY("attention.causal")) && !gguf_get_int(g, KEY("attention.causal"), 1)) {
+        const int pool = (int)gguf_get_int(g, KEY("pooling_type"), 0);
+        if (strcmp(m->arch, "lfm2") || pool != 2) {
+            snprintf(err, errlen, "non-causal model with pooling type %d: only LFM2 embedding models with CLS pooling (2) are supported", pool);
+            goto fail;
+        }
+        m->embedding = m->bidir = 1;
     }
 #undef KEY
     m->add_bos = (int)gguf_get_int(g, "tokenizer.ggml.add_bos_token", 1);
@@ -1460,18 +1464,36 @@ static void job_add_f(Context *c, const Mat *w, const float *xf, int xfstride, i
     j->out = out; j->ostride = ostride;
 }
 
+/* the float rows xf [nt][w->cols] times an F16 / F32 matrix (an F16 embedding model's, kept as it
+ * is), else their int8 blocks xq times the quantized one */
+static void job_add_x(Context *c, const Mat *w, const float *xf, const block_q8_K *xq, int nt, float *out, int ostride) {
+    if (w->type == GGML_F32 || w->type == GGML_F16) job_add_f(c, w, xf, w->cols, nt, out, ostride);
+    else job_add_q(c, w, NULL, xq, w->cols / QK_K, nt, out, ostride);
+}
+
 static void mm_task(void *ctx, int task, int tid) {
     (void)tid;
     Context *c = (Context *)ctx;
     const MatJob *j = &c->jobs[c->task_job[task]];
     const int r0 = c->task_r0[task], r1 = c->task_r1[task];
     if (j->type == GGML_F32 || j->type == GGML_F16) {
-        for (int r = r0; r < r1; r++) {
-            const uint8_t *wr = j->w + (size_t)r * j->row_bytes;
-            for (int t = 0; t < j->nt; t++) {
-                const float *xv = j->xf + (size_t)t * j->xfstride;
-                j->out[(size_t)t * j->ostride + r] = j->type == GGML_F32 ? KS.dot_f32((const float *)wr, xv, j->K)
-                                                                         : KS.dot_f16_f32((const f16_t *)wr, xv, j->K);
+        /* tiles of tokens, so that their rows stay in the cache while the matrix rows pass */
+        for (int t0 = 0; t0 < j->nt; t0 += TOK_TILE) {
+            const int t1 = j->nt - t0 < TOK_TILE ? j->nt : t0 + TOK_TILE;
+            for (int r = r0; r < r1; r++) {
+                const uint8_t *wr = j->w + (size_t)r * j->row_bytes;
+                int t = t0;
+                if (j->type == GGML_F16 && KS.dot4_f16_f32)   /* 4 tokens a pass over the row: the same sums */
+                    for (; t + 4 <= t1; t += 4) {
+                        float o4[4];
+                        KS.dot4_f16_f32((const f16_t *)wr, j->xf + (size_t)t * j->xfstride, (size_t)j->xfstride, j->K, o4);
+                        for (int k = 0; k < 4; k++) j->out[(size_t)(t + k) * j->ostride + r] = o4[k];
+                    }
+                for (; t < t1; t++) {
+                    const float *xv = j->xf + (size_t)t * j->xfstride;
+                    j->out[(size_t)t * j->ostride + r] = j->type == GGML_F32 ? KS.dot_f32((const float *)wr, xv, j->K)
+                                                                             : KS.dot_f16_f32((const f16_t *)wr, xv, j->K);
+                }
             }
         }
         return;
@@ -1927,9 +1949,9 @@ static void attention_block(Context *c, const Layer *L, int n) {
     quantize_rows(c, c->h, n, D, c->hq);
     job_clear(c);
     if (m->q_gate) job_add_q(c, &L->wq, NULL, c->hq, nbd, n, c->qg, 2 * qd);
-    else job_add_q(c, &L->wq, NULL, c->hq, nbd, n, c->big, qkvw);
-    job_add_q(c, &L->wk, NULL, c->hq, nbd, n, c->big + qd, qkvw);
-    job_add_q(c, &L->wv, NULL, c->hq, nbd, n, c->big + qd + kvd, qkvw);
+    else job_add_x(c, &L->wq, c->h, c->hq, n, c->big, qkvw);
+    job_add_x(c, &L->wk, c->h, c->hq, n, c->big + qd, qkvw);
+    job_add_x(c, &L->wv, c->h, c->hq, n, c->big + qd + kvd, qkvw);
     if (L->attn_gate.data) job_add_q(c, &L->attn_gate, NULL, c->hq, nbd, n, c->gate, m->n_head);
     job_run(c, CAT_ATTN);
     if (L->idx_q.data) {   /* Qwen4's indexer reads the same input (F32: a batch of its own, on the CPU) */
@@ -1950,7 +1972,7 @@ static void attention_block(Context *c, const Layer *L, int n) {
 
     quantize_rows(c, c->tmp, n, qd, c->tq);
     job_clear(c);
-    job_add_q(c, &L->wo, NULL, c->tq, qd / QK_K, n, c->out, D);
+    job_add_x(c, &L->wo, c->tmp, c->tq, n, c->out, D);
     job_run(c, CAT_ATTN);
 }
 
@@ -2082,14 +2104,29 @@ static void deltanet_block(Context *c, const Layer *L, int n) {
 
 static void shortconv_block(Context *c, const Layer *L, int n) {
     const Model *m = c->m;
-    const int D = m->dim, nbd = D / QK_K, lc = m->l_cache;
+    const int D = m->dim, lc = m->l_cache;
     quantize_rows(c, c->h, n, D, c->hq);
     job_clear(c);
-    job_add_q(c, &L->in_proj, NULL, c->hq, nbd, n, c->big, 3 * D);
+    job_add_x(c, &L->in_proj, c->h, c->hq, n, c->big, 3 * D);
     job_run(c, CAT_CONV);
 
+    /* an embedding model: centred on the token (taps t-1, t, t+1), zeros past both ends of the text, no state */
+    for (int t = 0; m->embedding && t < n; t++) {
+        float *y = c->tmp + (size_t)t * D;
+        for (int ch = 0; ch < D; ch++) {
+            const float *w = L->conv_w + (size_t)ch * lc;
+            float acc = 0;
+            for (int k = 0; k < lc; k++) {
+                const int s = t + k - lc / 2;
+                if (s < 0 || s >= n) continue;
+                const float *b = c->big + (size_t)s * 3 * D;
+                acc += w[k] * b[ch] * b[2 * D + ch];
+            }
+            y[ch] = c->big[(size_t)t * 3 * D + D + ch] * acc;
+        }
+    }
     float *st = c->conv + (size_t)L->conv_idx * (lc - 1) * D;   /* [lc-1][D], oldest first */
-    for (int t = 0; t < n; t++) {
+    for (int t = 0; !m->embedding && t < n; t++) {
         const float *bcx = c->big + (size_t)t * 3 * D;
         float *y = c->tmp + (size_t)t * D;
         for (int ch = 0; ch < D; ch++) {
@@ -2104,7 +2141,7 @@ static void shortconv_block(Context *c, const Layer *L, int n) {
     }
     quantize_rows(c, c->tmp, n, D, c->tq);
     job_clear(c);
-    job_add_q(c, &L->out_proj, NULL, c->tq, nbd, n, c->out, D);
+    job_add_x(c, &L->out_proj, c->tmp, c->tq, n, c->out, D);
     job_run(c, CAT_CONV);
 }
 
@@ -2113,16 +2150,16 @@ static void shortconv_block(Context *c, const Layer *L, int n) {
 /* out[n][dim] = down(silu(gate h) * up h) */
 static void swiglu(Context *c, const Mat *gate, const Mat *up, const Mat *down, int n, float *out) {
     const Model *m = c->m;
-    const int D = m->dim, nbd = D / QK_K, F = gate->rows;
+    const int D = m->dim, F = gate->rows;
     quantize_rows(c, c->h, n, D, c->hq);
     job_clear(c);
-    job_add_q(c, gate, NULL, c->hq, nbd, n, c->fg, F);
-    job_add_q(c, up, NULL, c->hq, nbd, n, c->fu, F);
+    job_add_x(c, gate, c->h, c->hq, n, c->fg, F);
+    job_add_x(c, up, c->h, c->hq, n, c->fu, F);
     job_run(c, CAT_DENSE);
     KS.silu_mul(c->fg, c->fu, n * F);
     quantize_rows(c, c->fg, n, F, c->fq);
     job_clear(c);
-    job_add_q(c, down, NULL, c->fq, F / QK_K, n, out, D);
+    job_add_x(c, down, c->fg, c->fq, n, out, D);
     job_run(c, CAT_DENSE);
 }
 
@@ -3821,6 +3858,27 @@ int ctx_decide(Context *c, const int *tokens, int n, const int *grp, const int *
         job_add_q(c, &m->output, NULL, c->hq, D / QK_K, nr, logits, m->n_vocab);
     }
     job_run(c, CAT_LOGITS);
+    return 1;
+}
+
+int ctx_embed(Context *c, const int *tokens, int n, float *out) {
+    const Model *m = c->m;
+    const int D = m->dim;
+    if (!m->embedding || n < 1 || n > c->n_batch || n > c->n_ctx) return 0;
+    ctx_reset(c);
+    c->hidden_ok = 0;
+    for (int t = 0; t < n; t++) token_row(c, tokens[t], c->x + (size_t)t * D);
+    sync_to_cpu(c, 0);
+    run_layers(c, n);
+    c->pos = n;
+    c->tok_counter += (uint32_t)n;
+    c->kv_cpu_n = c->pos;
+    c->kv_gpu_n = 0;
+    rmsnorm(out, c->x, m->final_norm, D, m->eps);
+    double ss = 0;
+    for (int i = 0; i < D; i++) ss += (double)out[i] * out[i];
+    const float s = ss > 0 ? (float)(1.0 / sqrt(ss)) : 0.f;
+    for (int i = 0; i < D; i++) out[i] *= s;
     return 1;
 }
 

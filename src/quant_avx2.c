@@ -950,6 +950,30 @@ static float dot_f16_f32(const f16_t *a, const float *b, int n) {
     return s;
 }
 
+/* dot_f16_f32 for 4 rows of b at once: each 8 weights converted once, each row its own s0 / s1 as there */
+static void dot4_f16_f32(const f16_t *a, const float *b, size_t bs, int n, float *out) {
+    __m256 s0[4], s1[4];
+    for (int k = 0; k < 4; k++) s0[k] = s1[k] = _mm256_setzero_ps();
+    int i = 0;
+    for (; i + 16 <= n; i += 16) {
+        const __m256 w0 = _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *)(a + i)));
+        const __m256 w1 = _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *)(a + i + 8)));
+        for (int k = 0; k < 4; k++) {
+            s0[k] = _mm256_fmadd_ps(w0, _mm256_loadu_ps(b + k * bs + i), s0[k]);
+            s1[k] = _mm256_fmadd_ps(w1, _mm256_loadu_ps(b + k * bs + i + 8), s1[k]);
+        }
+    }
+    for (; i + 8 <= n; i += 8) {
+        const __m256 w0 = _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *)(a + i)));
+        for (int k = 0; k < 4; k++) s0[k] = _mm256_fmadd_ps(w0, _mm256_loadu_ps(b + k * bs + i), s0[k]);
+    }
+    for (int k = 0; k < 4; k++) {
+        float s = hsum_ps(_mm256_add_ps(s0[k], s1[k]));
+        for (int j = i; j < n; j++) s += h2f(a[j]) * b[k * bs + j];
+        out[k] = s;
+    }
+}
+
 static void axpy_f16(float a, const f16_t *x, float *y, int n) {
     const __m256 va = _mm256_set1_ps(a);
     int i = 0;
@@ -1044,6 +1068,7 @@ void kernels_init_avx2(Kernels *k) {
     k->f32_to_f16_row = f32_to_f16_row;
     k->dot_f32 = dot_f32;
     k->dot_f16_f32 = dot_f16_f32;
+    k->dot4_f16_f32 = dot4_f16_f32;
     k->axpy_f16 = axpy_f16;
 }
 #endif

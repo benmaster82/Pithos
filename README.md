@@ -19,7 +19,7 @@
   <a href="#qwen36-35b-a3b-experimental"><img alt="Qwen3.6-35B-A3B (experimental)" src="https://img.shields.io/badge/model-Qwen3.6--35B--A3B%20%28experimental%29-6366f1"></a>
   <a href="#qwen4-35b-a3b-experimental"><img alt="Qwen4-35B-A3B (experimental)" src="https://img.shields.io/badge/model-Qwen4--35B--A3B%20%28experimental%29-4f46e5"></a>
   <a href="#inkling-2-mini-experimental"><img alt="Inkling 2 Mini (experimental)" src="https://img.shields.io/badge/model-Inkling%202%20Mini%20%28experimental%29-8b5cf6"></a>
-  <a href="#server-and-web-chat"><img alt="OpenAI-compatible API: chat and audio" src="https://img.shields.io/badge/API-OpenAI--compatible%20chat%20%26%20audio-6b7280"></a>
+  <a href="#server-and-web-chat"><img alt="OpenAI-compatible API: chat, audio and embeddings" src="https://img.shields.io/badge/API-OpenAI--compatible%20chat%2C%20audio%20%26%20embeddings-6b7280"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-2ea043"></a>
 </p>
 
@@ -42,6 +42,7 @@
 | **Agents included** | Pandora in the browser, and a terminal agent that runs commands, fixes code and checks its own work |
 | **Hears and speaks** | with LFM3-Audio-2B: transcription and translation in 18 languages, streamed speech (WAV, PCM, MP3) and voice conversations on the `/talk` page ([speech](#lfm3-audio-2b-speech-input-and-output-experimental)); with LFM3-Omni-2B it also sees pictures and videos, and talks in its own voice in 18 languages ([omni](#lfm3-omni-2b-sees-hears-and-speaks-experimental)) |
 | **Decides** | with d1-2B: typed answers about a text, a JSON record, a photo or a video, each with its probability, in one pass and about a second; with d1-Omni-2B also about a recording, and to spoken questions; try them on the `/decide` page ([d1-2B](#d1-2b-decisions-experimental), [d1-Omni-2B](#d1-omni-2b-decisions-that-also-hear-experimental)) |
+| **Finds** | with LFM2.5-Embedding-350M: texts turned into vectors for semantic search and RAG, through OpenAI's `/v1/embeddings`, the same vectors as Liquid's own code ([embeddings](#lfm25-embedding-350m-vectors-for-search)) |
 | **Runs on an Xbox** | an OpenAI-compatible server for your home network, on the console's GPU: on an Xbox One S 29.5 tok/s generation with LFM3-1.7B, on an Xbox Series S (experimental) 64-90 tok/s with LFM3-Audio-2B; you talk to it through the controller's headset ([Xbox One and Series S](#xbox-one-and-series-s)) |
 
 Pithos is an inference engine written from scratch in C11 with **no dependencies**: no external
@@ -60,6 +61,7 @@ as experimental: [Qwen3.6-35B-A3B](#qwen36-35b-a3b-experimental), the largest, a
 [d1-2B](#d1-2b-decisions-experimental) (experimental), Liquid AI's decision model, answers typed
 questions about a text, a JSON value or a picture in one pass, each with its probabilities;
 [d1-Omni-2B](#d1-omni-2b-decisions-that-also-hear-experimental) also hears recordings and spoken questions.
+[LFM2.5-Embedding-350M](#lfm25-embedding-350m-vectors-for-search) turns texts into vectors for search.
 
 **Pithos** is the engine and the server (in the myth, the *pithos* is Pandora's jar: it holds the
 model). **Pandora** is the agent in the web interface.
@@ -168,7 +170,9 @@ Three models are validated, and Qwen3.6, Inkling 2 Mini and Qwen4 are experiment
 For speech, [LFM3-Audio-2B](#lfm3-audio-2b-speech-input-and-output-experimental) (experimental,
 1.2 GiB with its audio projector, 4 GB of RAM) transcribes, translates, speaks and holds voice
 conversations; [LFM3-Omni-2B](#lfm3-omni-2b-sees-hears-and-speaks-experimental) (experimental, 1.9 GiB
-with its projector) does the same and also sees pictures and videos.
+with its projector) does the same and also sees pictures and videos. For search,
+[LFM2.5-Embedding-350M](#lfm25-embedding-350m-vectors-for-search) (679 MiB, or 362 MiB as Q8_0)
+turns texts into vectors.
 
 Pithos uses by default the file **`LFM2.5-24B-A2B-Q4_K_M.gguf`** from Liquid AI's public repository
 [LiquidAI/LFM2.5-24B-A2B-GGUF](https://huggingface.co/LiquidAI/LFM2.5-24B-A2B-GGUF). No account
@@ -746,6 +750,68 @@ rules above.
 |---|---:|---|
 | `d1-Omni-2B-Q8_0.gguf` | 1,846,242,656 | `a8c0c2ecddd5276b3301c1065f0a65b6146ac237864e6efdf778d70815160d53` |
 | `mmproj-d1-Omni-2B-F16.gguf` | 609,957,216 | `ffc2468cac34eef9a3753ec56aab9de5b5a296b785bed778a0501539117e5967` |
+
+### LFM2.5-Embedding-350M: vectors for search
+[LiquidAI/LFM2.5-Embedding-350M](https://huggingface.co/LiquidAI/LFM2.5-Embedding-350M) does not
+write: it turns a text into 1,024 numbers, its **embedding**. Texts with close meanings get close
+vectors, which is what semantic search and RAG need: find the passages that answer a question, then
+hand them to a chat model. It is LFM2.5-350M made bidirectional (every token sees the whole text,
+and the vector is the state of the first one), for texts of up to 512 tokens in English, Spanish,
+German, French, Italian, Portuguese, Arabic, Swedish, Norwegian, Japanese and Korean.
+
+Start every text with its prefix, as the model was trained: `query: ` for a question, `document: `
+for a passage that may answer it.
+
+```
+build/pithos -m models/LFM2.5-Embedding-350M-F16.gguf --embed "query: What is the capital of France?"
+build/pithos -m models/LFM2.5-Embedding-350M-F16.gguf --server     # POST /v1/embeddings
+```
+
+`--embed` prints the vector as a JSON array. The server answers OpenAI's `POST /v1/embeddings`:
+`input` a string or an array of strings, `encoding_format` `float` or `base64` (what OpenAI's
+Python client asks for by default), so code written for OpenAI's API works by changing the address:
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:8080/v1", api_key="none")
+docs = ["document: Paris is the capital and largest city of France.",
+        "document: Tokyo is the capital of Japan.",
+        "document: Berlin is the capital of Germany."]
+d = [x.embedding for x in client.embeddings.create(model="lfm2.5-embedding", input=docs).data]
+q = client.embeddings.create(model="lfm2.5-embedding", input="query: Which city is Japan's capital?").data[0].embedding
+print([round(sum(a * b for a, b in zip(q, v)), 3) for v in d])   # length 1: the dot product is the cosine
+```
+
+It printed `[0.139, 0.499, 0.184]`: the Tokyo passage first. The vectors have length 1, as llama.cpp's and OpenAI's, so the dot product
+is the cosine similarity. A text longer than 512 tokens is cut there, as sentence-transformers cuts
+it, and the server log says so; `-c N` sets another limit. The model runs on the CPU, and a server
+with it answers `/v1/embeddings` and `/tokenize` only.
+
+`bash build.sh --download-model=lfm2.5-embedding` fetches the F16 file, `lfm2.5-embedding-q8` the
+Q8_0 one (license LFM1.0). The F16 file gives Liquid's own vectors: Pithos multiplies its matrices
+in floating point. The Q8_0 one is half the size and rounds the activations to 8 bits, which moves
+the vectors by less than 0.001 in cosine (the rankings stayed the same).
+
+| On the reference laptop (CPU, 6 threads) | F16 | Q8_0 | llama.cpp b12179, F16 / Q8_0 |
+|---|---:|---:|---:|
+| a query (10 tokens) | 0.05 s | 0.05 s | 0.04 / 0.05 s |
+| a passage of 434 tokens | 2.2–2.4 s | 1.7–2.0 s | 1.1 / 1.9 s |
+
+Validated against Liquid's model (sentence-transformers 5.1.2, float32) on 12 texts: English,
+Italian and Japanese queries and passages, special characters, an empty text and one of 1,083
+tokens cut at 512. The tokens are the same, and the vectors' cosine to Liquid's is 1.000000 with
+the F16 file and 0.9991–0.9995 with Q8_0 (0.986 for the empty text, the first token alone); the
+model card's query and passage scores are the same to 3 decimals with F16. The reference encodes
+one text at a time: in a batch, sentence-transformers pads the shorter texts, and the padding
+reaches their vectors through the convolution (0.517 instead of 0.499 above); Pithos encodes each
+text alone. llama.cpp gives 1.000000 and 0.9997–0.9998 with the same files: it rounds the
+activations in blocks of 32 numbers, Pithos in blocks of 256.
+
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| `LFM2.5-Embedding-350M-F16.gguf` | 711,484,160 | `da715f5bbe2a91dd518ba92912ad3502bf6a06ecad1397a12719e4359743dc54` |
+| `LFM2.5-Embedding-350M-Q8_0.gguf` | 379,216,640 | `6ec5f8e8750dbc8a0e40c431fd1b7b07a13688136b2244c5a1364b54d9032599` |
 
 ## Results
 
@@ -1357,6 +1423,9 @@ dependency-free HTTP server (Winsock / POSIX sockets) with:
     `POST /v1/systemone` instead of the chat endpoints: named questions over a state, its pictures,
     videos (as frames) and (d1-Omni) recordings, llama-server's format; `GET /props` says `"decision": true` (and
     `modalities.vision` and `modalities.audio` when the projector is loaded);
+  - with an embedding model ([LFM2.5-Embedding-350M](#lfm25-embedding-350m-vectors-for-search)),
+    `POST /v1/embeddings` instead of the chat endpoints (`input` a string or an array of them,
+    `encoding_format` `float` or `base64`); `GET /props` says `"embedding": true` and `n_embd`;
   - like llama-server, also `GET /health`, `GET /props`, `POST /tokenize`, `POST /apply-template`
     and the `timings` / `prompt_progress` fields (`return_progress: true`);
   - with [LFM3-Audio](#lfm3-audio-2b-speech-input-and-output-experimental) and its projector next to it, speech:
@@ -1676,6 +1745,7 @@ checkpoint and only processes the rest:
 | `--mmproj FILE` | the audio or vision projector (default: `mmproj-<model name>*.gguf` next to the model) |
 | `--decide FILE` | a decision model ([d1-2B](#d1-2b-decisions-experimental), [d1-Omni-2B](#d1-omni-2b-decisions-that-also-hear-experimental)): answer the request in FILE (JSON: `state`, `images`, `files`, `questions`) |
 | `--set-size N` | decision models: questions read together after their state (default 16; 1: one a pass) |
+| `--embed TEXT` | an embedding model ([LFM2.5-Embedding-350M](#lfm25-embedding-350m-vectors-for-search)): print the vector of TEXT as a JSON array (length 1); start TEXT with `query: ` or `document: ` |
 | `--tts TEXT`, `-o FILE` | speak TEXT into a 24 kHz WAV file (LFM3-Audio, LFM3-Omni; default `speech.wav`) |
 | `--tts-voice V`, `--tts-lang L`, `--tts-temp F` | `female` (default) or `male`; the language as an ISO code (`en`, `it`, `fr`, ...); the temperature of the speech codes (default 1.0) |
 | `--raw` | plain text completion without the template |
@@ -1777,10 +1847,11 @@ Dense LFM2.5 models (230M, 350M, 1.2B-Instruct / Thinking, and VL-450M for text;
 projector) and the earlier LFM2-2.6B use the template's own generation prompt: an instruct model
 answers directly and 1.2B-Thinking opens `<think>` by itself; Pithos neither forces nor blocks
 the think tags. The template has no thinking switch, so `--reasoning off` leaves the reasoning to
-the model. The MoE models (8B-A1B, 24B-A2B) keep the reasoning prompt. LFM2 / LFM2-MoE GGUFs
-that declare `lfm2.attention.causal = false` -- bidirectional encoders such as
-LFM2.5-Encoder-230M and LFM2.5-Encoder-350M -- are rejected with a clear message, because Pithos
-has no masked-token or embedding mode. Use llama.cpp (`--embeddings --pooling none`) for those.
+the model. The MoE models (8B-A1B, 24B-A2B) keep the reasoning prompt. Of the LFM2 / LFM2-MoE GGUFs that
+declare `lfm2.attention.causal = false`, Pithos runs LFM2.5-Embedding (CLS pooling, see
+[embeddings](#lfm25-embedding-350m-vectors-for-search)); the other bidirectional encoders, such as
+LFM2.5-Encoder-230M and LFM2.5-Encoder-350M, are rejected with a clear message, because Pithos has
+no masked-token mode. Use llama.cpp (`--embeddings --pooling none`) for those.
 
 `lfm3` adds to LFM2: an RMSNorm on the output of every block before the residual sum (sandwich
 norm), a sigmoid gate per head on the attention output, sliding-window attention (256 tokens) on 5
@@ -1986,6 +2057,9 @@ for each of the 30 convolution layers.
   `/v1/systemone` (which it starts) against `--decide`, and its refusals; the requests' video
   frames go as data URLs, and with d1-Omni-2B their recordings too and their spoken questions as
   `input_audio` parts.
+- LFM2.5-Embedding-350M: the [embedding section](#lfm25-embedding-350m-vectors-for-search), vectors
+  against sentence-transformers; `build\test_kernels.exe` checks that the 4-row F16 kernel of its
+  float path gives the same bits as 4 single rows.
 - `python tests/test_server.py` (with the server running): template against Jinja2, answers,
   streaming, prompt reuse across turns, tool calls, completions, stop strings, errors.
 - `python tests/versus.py [ROUNDS] [llama.cpp|llama.cpp-cuda]`: head-to-head with llama-server
@@ -2039,9 +2113,9 @@ for each of the 30 convolution layers.
 Planned improvements, in order of priority, are in [ROADMAP.md](ROADMAP.md).
 
 - Only the `lfm2` / `lfm2moe` / `lfm3` architectures, plus `qwen35moe` and `inkling2_loop`
-  (experimental), and LFM3's decision model d1 with its vision projector. Bidirectional
-  encoders (`lfm2.attention.causal = false`, such as LFM2.5-Encoder-230M / 350M) are not
-  supported: Pithos is causal and has no embeddings or fill-mask endpoint. Formats: the K-quants Q4_K to Q6_K, Q8_0, Q5_0, Q4_0, NVFP4, the IQ2 / IQ3 / IQ4
+  (experimental), and LFM3's decision model d1 with its vision projector. Of the bidirectional
+  models only LFM2.5-Embedding (one vector a text, on the CPU): not LFM2.5-ColBERT (a vector a
+  token) nor the LFM2.5-Encoder fill-mask models, which are refused with a message. Formats: the K-quants Q4_K to Q6_K, Q8_0, Q5_0, Q4_0, NVFP4, the IQ2 / IQ3 / IQ4
   codebooks, F16 and F32; on the GPU, for the LFM models, only Q4_K and Q6_K. With OpenCL only decoding runs on the GPU, and the prompt
   is read on the CPU. Direct3D 12 runs the whole forward pass of dense models only: for MoE models
   it takes just the prompt matmuls. `--ppl` (logits of every token) uses its matmuls-only path.

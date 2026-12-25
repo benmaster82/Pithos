@@ -64,6 +64,8 @@ typedef struct {
     void (*f32_to_f16_row)(const float *x, f16_t *y, int n);
     float (*dot_f32)(const float *a, const float *b, int n);
     float (*dot_f16_f32)(const f16_t *a, const float *b, int n);
+    /* out[k] = dot_f16_f32(a, b + k * bs, n) for k < 4, each the same sum in the same order; NULL: 4 calls */
+    void (*dot4_f16_f32)(const f16_t *a, const float *b, size_t bs, int n, float *out);
     void (*axpy_f16)(float a, const f16_t *x, float *y, int n);   /* y += a*x */
     void (*silu_mul)(float *g, const float *u, int n);            /* g = silu(g) * u */
     float (*exp_sum)(float *s, int n, float mx);                  /* s = exp(s - mx), returns sum */

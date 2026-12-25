@@ -1824,6 +1824,23 @@ const char *audio_markup(int omni) { return omni ? "<|vision_start|><|audio|><|v
 
 const char *plain_prompt(int omni) { return omni ? "<|im_start|>assistant\n<think></think>" : "<|im_start|>assistant\n"; }
 
+int *embed_tokens(const Tokenizer *tk, const Model *m, const char *text, int max, int *n, int *cut) {
+    const int len = (int)strlen(text), bos = m->add_bos && tok_bos(tk) >= 0;
+    int cap = len + 8;
+    int *v = (int *)malloc(sizeof(int) * (size_t)cap);
+    int k = tok_encode(tk, text, len, 1, v + bos, cap - bos);
+    if (k > cap - bos) {
+        cap = k + bos;
+        v = (int *)realloc(v, sizeof(int) * (size_t)cap);
+        k = tok_encode(tk, text, len, 1, v + bos, cap - bos);
+    }
+    if (bos) v[0] = tok_bos(tk);
+    *n = k + bos;
+    *cut = *n > max;
+    if (*cut) *n = max;
+    return v;
+}
+
 /* Closing with a sentence (the budget-forcing one from Qwen3) or with a bare </think> measured the
  * same on MATH; the sentence gives the answer a cleaner start. */
 const char *think_close(void) {
@@ -2647,6 +2664,69 @@ static void handle_completion(Conn *c, const Json *body) {
     free(t.v);
 }
 
+/* POST /v1/embeddings (OpenAI's format): "input" a string or an array of strings, a vector each
+ * (length 1), "encoding_format" "float" (default) or "base64" (the float32 bytes, as OpenAI's
+ * Python client asks by default). Longer texts are cut to the context, as sentence-transformers does. */
+static void handle_embeddings(Conn *c, const Json *body) {
+    const Json *in = json_get(body, "input");
+    int n_in = in && in->t == J_STR ? 1 : in && in->t == J_ARR ? in->n : 0;
+    for (const Json *x = in && in->t == J_ARR ? in->child : NULL; x; x = x->next)
+        if (x->t != J_STR) n_in = 0;
+    if (!n_in) { send_error(c, 400, "invalid_request_error", "'input' must be a string or an array of strings"); return; }
+    const char *fmt = json_str(json_get(body, "encoding_format"), "float");
+    const int b64 = !strcmp(fmt, "base64");
+    if (!b64 && strcmp(fmt, "float")) { send_error(c, 400, "invalid_request_error", "'encoding_format' is \"float\" or \"base64\""); return; }
+    const Json *dims = json_get(body, "dimensions");
+    if (dims && (dims->t != J_NUM || (int)dims->num != S.m->dim)) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "'dimensions': this model's vectors have %d", S.m->dim);
+        send_error(c, 400, "invalid_request_error", msg);
+        return;
+    }
+    const int D = S.m->dim;
+    float *v = (float *)malloc(sizeof(float) * (size_t)D);
+    Buf b = { 0 };
+    buf_add(&b, "{\"object\":\"list\",\"data\":[", -1);
+    int n_tok = 0, n_cut = 0, ok = 1;
+    lock_acquire(S.lock);
+    S.busy = 1;
+    pcache_clear(S.pc);   /* each text leaves the context holding its own tokens */
+    const double t0 = time_sec();
+    const Json *x = in->t == J_STR ? in : in->child;
+    for (int i = 0; i < n_in && ok; i++, x = x->next) {
+        int n, cut;
+        int *ids = embed_tokens(S.tk, S.m, x->s, ctx_n_ctx(S.ctx), &n, &cut);
+        ok = ctx_embed(S.ctx, ids, n, v);
+        free(ids);
+        n_tok += n;
+        n_cut += cut;
+        buf_printf(&b, "%s{\"object\":\"embedding\",\"index\":%d,\"embedding\":", i ? "," : "", i);
+        if (b64) {
+            buf_add(&b, "\"", 1);
+            b64_encode(&b, (const unsigned char *)v, sizeof(float) * (size_t)D);   /* little-endian float32 */
+            buf_add(&b, "\"", 1);
+        } else {
+            for (int k = 0; k < D; k++) buf_printf(&b, "%s%.7g", k ? "," : "[", v[k]);
+            buf_add(&b, "]", 1);
+        }
+        buf_add(&b, "}", 1);
+    }
+    const double dt = time_sec() - t0;
+    S.busy = 0;
+    lock_release(S.lock);
+    if (ok) {
+        buf_add(&b, "],\"model\":", -1);
+        buf_json_str(&b, S.cfg.alias, -1);
+        buf_printf(&b, ",\"usage\":{\"prompt_tokens\":%d,\"total_tokens\":%d}}", n_tok, n_tok);
+        send_json(c, 200, &b);
+        fprintf(stderr, "embeddings: %d text(s), %d tokens%s in %.0f ms\n", n_in, n_tok, n_cut ? " (some cut to the context)" : "", dt * 1000);
+    } else {
+        send_error(c, 500, "server_error", "the text does not fit the context");
+    }
+    buf_free(&b);
+    free(v);
+}
+
 /* ------------------------------------------------------------------ other endpoints */
 
 static void handle_models(Conn *c) {
@@ -2671,6 +2751,8 @@ static void handle_props(Conn *c) {
     /* a decision model (d1) answers /v1/systemone only, pictures with its vision projector */
     buf_printf(&b, "\"decision\":%s,\"modalities\":{\"vision\":%s,\"audio\":%s,\"speech\":%s},", S.m->decision ? "true" : "false",
                S.cfg.vision ? "true" : "false", S.cfg.audio ? "true" : "false", S.cfg.speech ? "true" : "false");
+    /* an embedding model answers /v1/embeddings only, vectors of n_embd numbers */
+    if (S.m->embedding) buf_printf(&b, "\"embedding\":true,\"n_embd\":%d,", S.m->dim);
     /* the languages of its own spoken answers: LFM3-Audio's spoken chat is English only, LFM3-Omni speaks
      * the speech languages of its model card */
     if (S.cfg.speech)
@@ -3201,11 +3283,17 @@ static void route(Conn *c, Req *r) {
     int speech = is_path(r->path, "/v1/audio/speech", "/audio/speech");
     int transl = is_path(r->path, "/v1/audio/translations", "/audio/translations");
     int s1 = is_path(r->path, "/v1/systemone", "/systemone");
-    if (!chat && !compl && !tokn && !tmpl && !tcall && !trans && !speech && !transl && !s1) { send_error(c, 404, "not_found_error", "unknown endpoint"); return; }
+    int emb = is_path(r->path, "/v1/embeddings", "/embeddings");
+    if (!chat && !compl && !tokn && !tmpl && !tcall && !trans && !speech && !transl && !s1 && !emb) { send_error(c, 404, "not_found_error", "unknown endpoint"); return; }
     if (!post) { send_error(c, 405, "invalid_request_error", "use POST"); return; }
     if (s1 ? !S.m->decision : S.m->decision && (chat || compl || speech || trans || transl)) {
         send_error(c, 400, "invalid_request_error", s1 ? "/v1/systemone needs a decision model (d1)"
                                                        : "this is a decision model (d1): ask its questions at /decide or POST /v1/systemone");
+        return;
+    }
+    if (emb ? !S.m->embedding : S.m->embedding && (chat || compl || tmpl || speech || trans || transl)) {
+        send_error(c, 400, "invalid_request_error", emb ? "/v1/embeddings needs an embedding model (LFM2.5-Embedding)"
+                                                        : "this is an embedding model: POST /v1/embeddings");
         return;
     }
     if (trans || transl) { handle_transcription(c, r, transl); return; }
@@ -3219,6 +3307,7 @@ static void route(Conn *c, Req *r) {
         return;
     }
     if (s1) handle_systemone(c, body);
+    else if (emb) handle_embeddings(c, body);
     else if (chat) handle_chat(c, body);
     else if (compl) handle_completion(c, body);
     else if (tmpl) handle_apply_template(c, body);
