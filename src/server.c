@@ -69,7 +69,8 @@ typedef struct {
     int lfm3;                   /* LFM3 template: XML tool calls, <tools> block, <think></think> on past turns */
     int qwen;                   /* Qwen3.5 / 3.6 template (render_chat_qwen), XML tool calls as LFM3; Qwen4 too */
     int qwen4;                  /* Qwen4's template (render_chat_qwen4) */
-    int reasons;                /* template_reasons: 0 for LFM3-Audio and dense LFM2.5 (no reasoning) */
+    int reasons;                /* template_reasons: 0 for LFM3-Audio and dense LFM2.5 (no think tags) */
+    int selfthink;              /* dense LFM2.5: plain prompt, the model may open  thinking itself */
     int omni;                   /* template_omni: LFM3-Omni */
     int t_audio, t_think_start, t_audio_out, t_text_end, t_mixed_start, t_audio_start, t_image, t_video;
     /* Inkling 2: its blocks' header, content kinds and end (render_chat_inkling, on_token) */
@@ -1451,7 +1452,7 @@ static int render_chat(const Json *messages, const Json *tools, int preserve_thi
      * call, <|mixed_start|> to speak, or text */
     const char *gp = t_voice ? (S.omni ? (truthy(tools) ? plain_prompt(1) : "<|im_start|>assistant\n<think></think><|mixed_start|>")
                                        : "<|im_start|>assistant\n<|mixed_start|>")
-                     : S.omni || (t_collect && S.n_clips) ? plain_prompt(S.omni)
+                     : S.omni || S.selfthink || (t_collect && S.n_clips) ? plain_prompt(S.omni)
                      : think ? "<|im_start|>assistant\n<think>"
                      : S.reasons ? think_off_prompt(S.lfm3) : "<|im_start|>assistant\n";
     toks_text(out, gp, -1);
@@ -1804,14 +1805,13 @@ int chat_family(const Model *m) {
 int template_reasons(const Model *m) {
     uint64_t tl;
     const char *tpl = gguf_get_str(&m->gguf, "tokenizer.chat_template", &tl);
-    if (!strcmp(m->arch, "lfm2")) {
-        if (m->n_expert > 0) return 1;   /* LFM2.5 MoE (8B-A1B, 24B-A2B): reasoning models */
-        /* LFM2.5-2.6B opens a think tag in its template; dense 230M/350M do not reason */
-        return tpl && find_in(tpl, (int)tl, "assistant\\n<think>") != NULL;
-    }
-    if (strcmp(m->arch, "lfm3")) return 1;   /* LFM2.5: no switch in the template, but it reasons */
+    if (!strcmp(m->arch, "lfm2")) return 0;   /* dense LFM2.5: the template has no think tags */
+    if (strcmp(m->arch, "lfm3")) return 1;    /* LFM2.5 MoE: no switch in the template, but it reasons */
     return !tpl || find_in(tpl, (int)tl, "enable_thinking") != NULL;
 }
+
+/* Dense LFM2.5: the template ends with a plain assistant prompt; the model may open  thinking itself. */
+int template_selfthink(const Model *m) { return !strcmp(m->arch, "lfm2"); }
 
 int template_omni(const Model *m) {
     if (strcmp(m->arch, "lfm3") || m->decision) return 0;
@@ -2097,7 +2097,7 @@ static void generate(Gen *g, float *lg, const Toks *prompt) {
     sampler_init(&smp, &g->sp, S.m->n_vocab);
     int sp[4];
     sampler_ban(&smp, sp, tok_speech_ids(S.tk, sp));
-    if (g->chat && !S.reasons && g->think_budget == THINK_OFF) {   /* no reasoning of its own */
+    if (g->chat && !S.reasons && !S.selfthink && g->think_budget == THINK_OFF) {   /* no reasoning of its own */
         const int th[2] = { S.t_think_start, S.t_think_end };
         sampler_ban(&smp, th, 2);
     }
@@ -2372,10 +2372,9 @@ static int parse_params(Gen *g, const Json *body, char *err, int errlen) {
     return 1;
 }
 
-/* Reasoning LFM2.5 with its reasoning off loses the thread on very short messages: "Hi" got
- * answers to questions nobody asked in about half of the tries on LFM2.5-8B, at any temperature
- * but 0. Off gives it this many tokens of reasoning instead, enough for a greeting or a simple
- * request. Dense LFM2.5 (230M, 350M) does not reason and keeps reasoning off. */
+/* MoE LFM2.5 with its reasoning off loses the thread on very short messages: "Hi" got answers to
+ * questions nobody asked in about half of the tries on LFM2.5-8B, at any temperature but 0. Off
+ * gives it this many tokens of reasoning instead, enough for a greeting or a simple request. */
 #define LFM2_MIN_THINK 128
 
 static int request_think_asked(const Json *body);
@@ -2390,7 +2389,6 @@ static int request_think(const Json *body) {
  * chat_template_kwargs.enable_thinking=false, then "reasoning_effort" or "reasoning":{"effort"},
  * else the server default. */
 static int request_think_asked(const Json *body) {
-    if (chat_family(S.m) == CHAT_LFM2 && !S.reasons) return THINK_OFF;   /* dense LFM2.5 does not reason */
     const Json *v = json_get(body, "thinking_budget");
     if (v && v->t == J_NUM) return v->num > 0 ? (int)v->num : THINK_OFF;
     const Json *kw = json_get(json_get(body, "chat_template_kwargs"), "enable_thinking");
@@ -2458,9 +2456,9 @@ static void handle_chat(Conn *c, const Json *body) {
         v = json_get(body, "top_p");
         if (!v || v->t != J_NUM) g.sp.top_p = 0.8f;
     }
-    if (g.think_budget == THINK_OFF) {
+    if (g.think_budget == THINK_OFF || S.selfthink) {
         g.state = ST_CONTENT;
-        g.skip_ws = 1; /* the answer usually starts with a newline after the empty block */
+        g.skip_ws = 1; /* the answer usually starts with a newline after the generation prompt */
     }
     char effort[16];
     if (S.ik) {   /* the model opens its blocks itself; the reasoning setting is its effort level */
@@ -3297,7 +3295,7 @@ void server_attach(const ServerConfig *cfg, Model *m, Context *ctx, Tokenizer *t
     S.qwen = CHAT_IS_QWEN(chat_family(m));
     S.qwen4 = chat_family(m) == CHAT_QWEN4;
     S.reasons = template_reasons(m);
-    if (chat_family(m) == CHAT_LFM2 && !S.reasons) S.cfg.think_budget = THINK_OFF;
+    S.selfthink = template_selfthink(m);
     S.omni = template_omni(m);
     S.t_tc_start = tok_find(tk, S.lfm3 || S.qwen ? "<tool_call>" : "<|tool_call_start|>");
     S.t_tc_end = tok_find(tk, S.lfm3 || S.qwen ? "</tool_call>" : "<|tool_call_end|>");

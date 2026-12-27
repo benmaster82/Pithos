@@ -614,6 +614,7 @@ static int feed_text_ex(Engine *e, const char *text, int add_bos) {
     int *ids = encode(e->tk, text, &n);
     if (add_bos && (n == 0 || ids[0] != tok_bos(e->tk))) {
         int *x = (int *)malloc(sizeof(int) * (size_t)(n + 1));
+        if (!x) { free(ids); fprintf(stderr, "error: out of memory\n"); return 0; }
         x[0] = tok_bos(e->tk);
         memcpy(x + 1, ids, sizeof(int) * (size_t)n);
         free(ids);
@@ -625,6 +626,7 @@ static int feed_text_ex(Engine *e, const char *text, int add_bos) {
         if (ids[i] != e->ph_tok[e->ph_used]) continue;
         const int cnt = e->ph_n[e->ph_used];
         int *x = (int *)malloc(sizeof(int) * (size_t)(n - 1 + cnt));
+        if (!x) { free(ids); fprintf(stderr, "error: out of memory\n"); return 0; }
         memcpy(x, ids, sizeof(int) * (size_t)i);
         for (int k = 0; k < cnt; k++) x[i + k] = -1 - (e->ph_off + k);
         memcpy(x + i + cnt, ids + i + 1, sizeof(int) * (size_t)(n - i - 1));
@@ -676,7 +678,7 @@ static char *generate(Engine *e, int in_think, int *last) {
                 else { color("\x1b[90m"); out_str(" done]\n\n"); color("\x1b[0m"); }
             }
         } else if (tok == e->tok_think_start && n == 0 && !thinking) {
-            /* the model opens its reasoning itself (after audio, whose template does not): as if prefilled */
+            /* the model opens its reasoning itself (after audio or a plain prompt): as if prefilled */
             thinking = 1;
             color("[90m");
             if (!e->a->show_think) { out_str("[thinking..."); color("[0m"); }
@@ -851,8 +853,9 @@ static int chat_turn(Engine *e, const char *user, int first) {
     /* after audio, or with the reasoning off for a template without reasoning blocks, the
      * generation prompt of LFM3-Audio's template: no reasoning block */
     const int omni = template_omni(e->m);
-    const int think = e->a->think_budget != THINK_OFF && !heard && !omni;
-    const int plain = heard || omni || (!think && !template_reasons(e->m));
+    const int selfthink = template_selfthink(e->m);
+    const int think = e->a->think_budget != THINK_OFF && !heard && !omni && !selfthink;
+    const int plain = heard || omni || selfthink || (!think && !template_reasons(e->m));
     if (!feed_text(e, plain ? plain_prompt(omni)
                             : think ? think_on_prompt(fam) : think_off_prompt(fam))) {
         ctx_snapshot_free(&snap);
@@ -1268,13 +1271,14 @@ static int real_main(int argc, char **argv) {
     e.ik = chat_family(&m) == CHAT_INKLING;
     e.tok_ik_think = tok_find(tk, "<|content_thinking|>");
     e.tok_ik_text = tok_find(tk, "<|content_text|>");
-    if (template_omni(&m) || (chat_family(&m) == CHAT_LFM2 && !template_reasons(&m))) a.think_budget = THINK_OFF;
+    if (template_omni(&m)) a.think_budget = THINK_OFF;
     sampler_init(&e.smp, &a.sp, m.n_vocab);
     {
         int sp[4];
         sampler_ban(&e.smp, sp, tok_speech_ids(tk, sp));
         const int th[2] = { e.tok_think_start, e.tok_think_end };
-        if (a.think_budget == THINK_OFF && !template_reasons(&m)) sampler_ban(&e.smp, th, 2);   /* no reasoning of its own */
+        if (a.think_budget == THINK_OFF && !template_reasons(&m) && !template_selfthink(&m))
+            sampler_ban(&e.smp, th, 2);   /* no reasoning of its own */
     }
     Audio *au = NULL;
     char mp[1024];

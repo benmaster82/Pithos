@@ -1773,12 +1773,14 @@ a Q4_0 file runs on the CPU): MoE models keep their hot experts and dense layers
 models (LFM3, LFM2.5-230M / 350M / VL-450M) all their layers. Validated so far: LFM2.5-24B-A2B,
 LFM2.5-8B-A1B and LFM3-1.7B.
 
-Dense LFM2.5 models (230M, 350M, and VL-450M for text; no vision projector) do not reason: the
-server and `--reasoning` keep reasoning off for them, while the MoE models and the 2.6B
-(whose template opens with a think tag) are treated as reasoning. GGUFs that declare
-`attention.causal = false` -- bidirectional encoders such as LFM2.5-Encoder-230M and
-LFM2.5-Encoder-350M -- are rejected with a clear message, because Pithos has no masked-token
-or embedding mode. Use llama.cpp (`--embeddings --pooling none`) for those.
+Dense LFM2.5 models (230M, 350M, 1.2B-Instruct / Thinking, and VL-450M for text; no vision
+projector) and the earlier LFM2-2.6B use the template's own generation prompt: an instruct model
+answers directly and 1.2B-Thinking opens ` thinking` by itself; Pithos neither forces nor blocks
+the think tags. The template has no thinking switch, so `--reasoning off` leaves the reasoning to
+the model. The MoE models (8B-A1B, 24B-A2B) keep the reasoning prompt. LFM2 / LFM2-MoE GGUFs
+that declare `lfm2.attention.causal = false` -- bidirectional encoders such as
+LFM2.5-Encoder-230M and LFM2.5-Encoder-350M -- are rejected with a clear message, because Pithos
+has no masked-token or embedding mode. Use llama.cpp (`--embeddings --pooling none`) for those.
 
 `lfm3` adds to LFM2: an RMSNorm on the output of every block before the residual sum (sandwich
 norm), a sigmoid gate per head on the attention output, sliding-window attention (256 tokens) on 5

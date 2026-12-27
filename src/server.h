@@ -49,11 +49,14 @@ int chat_family(const Model *m);
 /* The assistant turn opening with the reasoning off / on, for a chat_family. */
 const char *think_off_prompt(int family);
 const char *think_on_prompt(int family);
-/* Whether the model's chat template opens and closes reasoning blocks. LFM3-Audio's has no
- * enable_thinking switch and writes no blocks: past turns have no empty <think></think>, and with
+/* Whether the model's chat template opens and closes reasoning blocks: 0 for dense LFM2 (plain
+ * prompt, see template_selfthink) and LFM3-Audio. LFM3-Audio's has no enable_thinking switch and
+ * writes no blocks: past turns have no empty <think></think>, and with
  * the reasoning off its turn starts plainly (an answer written after "<think>\n</think>\n" often
  * ends with a second </think> and the answer again). Asked to reason, it reasons after "<think>". */
 int template_reasons(const Model *m);
+/* Dense LFM2: plain generation prompt; the model may open  thinking itself. */
+int template_selfthink(const Model *m);
 /* LFM3-Omni's template: every picture, video and clip between <|vision_start|> and <|vision_end|>,
  * each assistant turn opened with an empty <think></think> (the model does not reason). */
 int template_omni(const Model *m);

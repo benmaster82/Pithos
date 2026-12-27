@@ -739,7 +739,9 @@ int model_load(Model *m, const char *path, char *err, int errlen) {
             m->dtemp[i] = (float)gguf_get_float(g, key, 1.0);
         }
     }
-    if (gguf_find(g, KEY("attention.causal")) && !gguf_get_int(g, KEY("attention.causal"), 1)) {
+    /* d1-2B / d1-Omni-2B are lfm3 with attention.causal = false too */
+    if ((!strcmp(m->arch, "lfm2") || !strcmp(m->arch, "lfm2moe")) && gguf_find(g, KEY("attention.causal")) &&
+        !gguf_get_int(g, KEY("attention.causal"), 1)) {
         snprintf(err, errlen, "encoder model (bidirectional attention) is not supported");
         goto fail;
     }
