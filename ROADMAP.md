@@ -216,7 +216,25 @@ chat (the API, `--image`, Pandora's attach button); its prompts are the tokens o
 - [ ] **Attachments kept with saved conversations** in Pandora (IndexedDB rather than
   localStorage).
 
+## 13. LFM2.5-Embedding-350M
+Vectors for search (`--embed`, `/v1/embeddings`), the same as Liquid's with the F16 file.
+
+- [ ] **On the GPU**: it runs on the CPU only.
+- [ ] **Faster long passages with F16**: 2.2-2.4 s for 434 tokens, llama.cpp 1.1 s.
+- [ ] **LFM2.5-ColBERT-350M** (a vector a token, for late-interaction search) and the
+  LFM2.5-Encoder models: refused for now.
+
 ## Done
+- v0.9.6: LFM2.5-Embedding-350M: an `lfm2` GGUF with `attention.causal = false` and CLS pooling is
+  an embedding model (bidirectional attention, the short convolution centred on its token, the
+  first token's state after the final norm, length 1); `--embed`, OpenAI's `/v1/embeddings` (float
+  or base64), the chat endpoints refused; F16 matrices multiplied in floating point (token tiles, a
+  4-row F16 kernel with the same bits as single rows); `build.sh --download-model=lfm2.5-embedding`
+  (or `-q8`). The same tokens and vectors as sentence-transformers (cosine 1.000000 with F16);
+  every other model gives the same answers as in v0.9.5.
+- v0.9.6: the dense LFM2.5 models (230M, 350M, 1.2B-Instruct / Thinking) answer with their
+  template's own generation prompt, and raw prompts start with BOS when the GGUF asks for it
+  (#6, by @GameGC).
 - v0.9.5: LFM3-Omni-2B (experimental): its template (audio, pictures and videos between
   the vision span tokens, every answer after an empty `<think></think>`, no reasoning), its translation
   prompt and its speech sampling read from the projector (temperature 0.4, penalty 1.2 over 64 frames);
