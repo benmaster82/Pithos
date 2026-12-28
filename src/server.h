@@ -55,7 +55,7 @@ const char *think_on_prompt(int family);
  * the reasoning off its turn starts plainly (an answer written after "<think>\n</think>\n" often
  * ends with a second </think> and the answer again). Asked to reason, it reasons after "<think>". */
 int template_reasons(const Model *m);
-/* Dense LFM2: plain generation prompt; the model may open  thinking itself. */
+/* Dense LFM2: plain generation prompt; the model may open <think> itself. */
 int template_selfthink(const Model *m);
 /* LFM3-Omni's template: every picture, video and clip between <|vision_start|> and <|vision_end|>,
  * each assistant turn opened with an empty <think></think> (the model does not reason). */

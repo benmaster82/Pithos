@@ -1775,7 +1775,7 @@ LFM2.5-8B-A1B and LFM3-1.7B.
 
 Dense LFM2.5 models (230M, 350M, 1.2B-Instruct / Thinking, and VL-450M for text; no vision
 projector) and the earlier LFM2-2.6B use the template's own generation prompt: an instruct model
-answers directly and 1.2B-Thinking opens ` thinking` by itself; Pithos neither forces nor blocks
+answers directly and 1.2B-Thinking opens `<think>` by itself; Pithos neither forces nor blocks
 the think tags. The template has no thinking switch, so `--reasoning off` leaves the reasoning to
 the model. The MoE models (8B-A1B, 24B-A2B) keep the reasoning prompt. LFM2 / LFM2-MoE GGUFs
 that declare `lfm2.attention.causal = false` -- bidirectional encoders such as

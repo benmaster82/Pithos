@@ -70,7 +70,7 @@ typedef struct {
     int qwen;                   /* Qwen3.5 / 3.6 template (render_chat_qwen), XML tool calls as LFM3; Qwen4 too */
     int qwen4;                  /* Qwen4's template (render_chat_qwen4) */
     int reasons;                /* template_reasons: 0 for LFM3-Audio and dense LFM2.5 (no think tags) */
-    int selfthink;              /* dense LFM2.5: plain prompt, the model may open  thinking itself */
+    int selfthink;              /* dense LFM2.5: plain prompt, the model may open <think> itself */
     int omni;                   /* template_omni: LFM3-Omni */
     int t_audio, t_think_start, t_audio_out, t_text_end, t_mixed_start, t_audio_start, t_image, t_video;
     /* Inkling 2: its blocks' header, content kinds and end (render_chat_inkling, on_token) */
@@ -1810,7 +1810,7 @@ int template_reasons(const Model *m) {
     return !tpl || find_in(tpl, (int)tl, "enable_thinking") != NULL;
 }
 
-/* Dense LFM2.5: the template ends with a plain assistant prompt; the model may open  thinking itself. */
+/* Dense LFM2.5: the template ends with a plain assistant prompt; the model may open <think> itself. */
 int template_selfthink(const Model *m) { return !strcmp(m->arch, "lfm2"); }
 
 int template_omni(const Model *m) {
