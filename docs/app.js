@@ -3,6 +3,7 @@
 const REPO = 'https://github.com/benmaster82/Pithos';
 // The models, as in models.tsv. big is the engine's default (no -m needed). The picker groups them by
 // tier (the GB of RAM they need), in this order; role is their line in the list, tag an optional label.
+// decision and embedding models get their own last step and interface panels (no chat).
 const MODELS = {
   big:{id:'lfm2.5-24b',name:'LFM2.5-24B-A2B',file:'LFM2.5-24B-A2B-Q4_K_M.gguf',tier:16,role:'The reference · MoE',
     url:'https://huggingface.co/LiquidAI/LFM2.5-24B-A2B-GGUF/resolve/0912d33141f77e10705345a6732bfd83f0252fdc/LFM2.5-24B-A2B-Q4_K_M.gguf',
@@ -22,6 +23,36 @@ const MODELS = {
     download:'1.1 GB',ram:'4',gpu:'~83 tok/s',cpu:'~25 tok/s',
     disk:'At least 2 GB free for the model',diskDetail:'About 1.1 GB to download. Allow extra room for the compiler and, if used, Ubuntu.',
     blurb:'1.7 billion parameters with sliding-window attention. Quick answers on modest hardware; the whole model fits in a 4 GB GPU.'},
+  tiny:{id:'lfm2.5-1.2b',name:'LFM2.5-1.2B-Instruct',file:'LFM2.5-1.2B-Instruct-Q4_K_M.gguf',tier:2,role:'Answers directly · dense',tag:'experimental',
+    url:'https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF/resolve/8ed288026e23958ad9dfa92d53ed773a8eee7125/LFM2.5-1.2B-Instruct-Q4_K_M.gguf',
+    hash:'b1b3de114215d9507409a662a501a631095a479a419584e8a2ded6304b19b4f5',
+    download:'731 MB',ram:'2',gpu:'~125 tok/s',cpu:'~40 tok/s',
+    disk:'At least 1 GB free for the model',diskDetail:'About 731 MB to download. Allow extra room for the compiler and, if used, Ubuntu.',
+    blurb:'1.2 billion parameters, dense (experimental): short, direct answers on a computer with little memory; the whole model fits in a 2 GB GPU.'},
+  tinyThink:{id:'lfm2.5-1.2b-thinking',name:'LFM2.5-1.2B-Thinking',file:'LFM2.5-1.2B-Thinking-Q4_K_M.gguf',tier:2,role:'Reasons first · dense',tag:'experimental',
+    url:'https://huggingface.co/LiquidAI/LFM2.5-1.2B-Thinking-GGUF/resolve/b71945805f7d4d87dabd73e26098d44bcad6c35f/LFM2.5-1.2B-Thinking-Q4_K_M.gguf',
+    hash:'4a1e1824f71091f368137b6966094461019f6af3a5aadd96033bee59fc9eaeea',
+    download:'731 MB',ram:'2',gpu:'~125 tok/s',cpu:'~35 tok/s',
+    disk:'At least 1 GB free for the model',diskDetail:'About 731 MB to download. Allow extra room for the compiler and, if used, Ubuntu.',
+    blurb:'The same 1.2 billion parameters, trained to reason before it answers (experimental): it opens its thinking by itself, so answers take longer and come out better on problems.'},
+  t350:{id:'lfm2.5-350m',name:'LFM2.5-350M',file:'LFM2.5-350M-Q4_K_M.gguf',tier:2,role:'Tiny · dense',tag:'experimental',
+    url:'https://huggingface.co/LiquidAI/LFM2.5-350M-GGUF/resolve/657e078c94084481950a2d555a941481f715536b/LFM2.5-350M-Q4_K_M.gguf',
+    hash:'7e6f72643caafc9a68256686638c4d7916f2cec76d1df478d4c3ddcd95a6aed4',
+    download:'229 MB',ram:'1',gpu:'~235 tok/s',cpu:'~125 tok/s',
+    disk:'At least 300 MB free for the model',diskDetail:'About 229 MB to download. Allow extra room for the compiler and, if used, Ubuntu.',
+    blurb:'350 million parameters (experimental): very short answers and simple tasks, such as classifying or rewriting a line, on almost any computer.'},
+  t230:{id:'lfm2.5-230m',name:'LFM2.5-230M',file:'LFM2.5-230M-Q4_K_M.gguf',tier:2,role:'The smallest · dense',tag:'experimental',
+    url:'https://huggingface.co/LiquidAI/LFM2.5-230M-GGUF/resolve/03502067c64ce32ac4fe87b0cec0310a1a13d3e9/LFM2.5-230M-Q4_K_M.gguf',
+    hash:'7bbd90384d3deffe4c646ec9643b212802d32d4ce417c90a1ec9282100650062',
+    download:'153 MB',ram:'1',gpu:'~320 tok/s',cpu:'~150 tok/s',
+    disk:'At least 200 MB free for the model',diskDetail:'About 153 MB to download. Allow extra room for the compiler and, if used, Ubuntu.',
+    blurb:'230 million parameters, the smallest Liquid chat model (experimental): the fastest answers, for simple questions and for trying Pithos with a quick download.'},
+  embed:{id:'lfm2.5-embedding',name:'LFM2.5-Embedding-350M',file:'LFM2.5-Embedding-350M-F16.gguf',tier:2,role:'Vectors for search',embedding:true,
+    url:'https://huggingface.co/LiquidAI/LFM2.5-Embedding-350M-GGUF/resolve/a80de9c5b941d429104f0038292a0ef5a860e486/LFM2.5-Embedding-350M-F16.gguf',
+    hash:'da715f5bbe2a91dd518ba92912ad3502bf6a06ecad1397a12719e4359743dc54',
+    download:'711 MB',ram:'2',gpu:'CPU only',gpuBench:'the model runs on the CPU',cpu:'0.05 s',cpuBench:'a query; 2.2–2.4 s a 434-token passage',
+    disk:'At least 1 GB free for the model',diskDetail:'About 711 MB to download. Allow extra room for the compiler and, if used, Ubuntu.',
+    blurb:'Not a chat: it turns a text into 1,024 numbers for semantic search and RAG, in 11 languages, with the same vectors as Liquid\'s own code. Use it from your code through /v1/embeddings.'},
   audio:{id:'lfm3-audio-2b',name:'LFM3-Audio-2B',file:'LFM3-Audio-2B-Q4_K_M.gguf',tier:4,role:'Hears and speaks',tag:'experimental',
     url:'https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF/resolve/39670cb5c42e9c4bfe046519ba7ffbe47f9552ad/LFM3-Audio-2B-Q4_K_M.gguf',
     hash:'9a773289bd321ed879cd3a76545f6aca506e403851a45fb315420aee45625be2',
@@ -103,7 +134,20 @@ const external = (url, label) => `<a href="${url}" target="_blank" rel="noopener
 const commandBlock = (command, context, id = 'guide-code') => `<div class="code-block"><div class="code-block-header"><span>${context}</span><button class="copy-button" data-copy-target="${id}" aria-label="Copy commands: ${context}">${icon('copy')} Copy</button></div><pre><code id="${id}">${escapeHTML(command)}</code></pre></div>`;
 const note = content => `<div class="step-note">${icon('check')}<div>${content}</div></div>`;
 
-const buildGuide = m => ({
+// The last step of the guide for an embedding model: a first vector instead of a chat
+const embedStep = (m, binary, context) => ({title:'Turn your first text into a vector.', label:'03 / FIRST VECTOR',
+  description:'<p>From the project folder, run this command. It prints the vector of the text, 1,024 numbers, as a JSON array.</p><p>Start a question with <code>query: </code> and a passage with <code>document: </code>, as the model was trained.</p>',
+  command:`${binary}${modelArg(m, binary.endsWith('.exe'))} --embed "query: What is the capital of France?"`, context,
+  note:'For your applications, start it with --server instead: OpenAI\'s POST /v1/embeddings at http://127.0.0.1:8080/v1, as in the search example further down. The model runs on the CPU.'});
+const withEmbedStep = (m, guide) => {
+  if (!m.embedding) return guide;
+  guide.windows.steps[2] = embedStep(m, '.\\build\\pithos.exe', 'PowerShell · inside Pithos-main');
+  guide.linux.steps[2] = embedStep(m, './build/pithos', 'Linux terminal · inside Pithos');
+  guide.wsl.steps[2] = embedStep(m, './build/pithos', 'Ubuntu terminal · inside Pithos');
+  return guide;
+};
+
+const buildGuide = m => withEmbedStep(m, {
   windows: {
     caption: 'Windows x64 · native build, no WSL required',
     steps: [
@@ -200,9 +244,9 @@ function renderGuide() {
   });
   const panel=document.querySelector('#guide-panel');
   panel.setAttribute('aria-labelledby',`os-${state.os}`);
-  panel.innerHTML=`<span class="step-label">${step.label}</span><h3 class="step-title" tabindex="-1">${step.title}</h3><div class="step-description">${step.description}</div>${step.actions?`<div class="step-actions">${step.actions.map(action=>external(action.url,action.label)).join('')}</div>`:''}${commandBlock(step.command,step.context)}${step.localLink?`<div class="step-actions"><a href="http://127.0.0.1:8080${model.decision?model.page:''}" target="_blank" rel="noopener noreferrer">${model.decision?'Open the /decide page on your PC':'Open the chat on your PC'} ${icon('external')}</a></div>`:''}${note(step.note)}${step.checkHash?hashCheck(model):''}${state.step===2&&state.done[state.os].includes(2)?'<div class="guide-finished"><strong>Chat open? Enjoy your workspace!</strong>Next time, just start Pithos from its folder. No new download is needed.</div>':''}`;
+  panel.innerHTML=`<span class="step-label">${step.label}</span><h3 class="step-title" tabindex="-1">${step.title}</h3><div class="step-description">${step.description}</div>${step.actions?`<div class="step-actions">${step.actions.map(action=>external(action.url,action.label)).join('')}</div>`:''}${commandBlock(step.command,step.context)}${step.localLink?`<div class="step-actions"><a href="http://127.0.0.1:8080${model.decision?model.page:''}" target="_blank" rel="noopener noreferrer">${model.decision?'Open the /decide page on your PC':'Open the chat on your PC'} ${icon('external')}</a></div>`:''}${note(step.note)}${step.checkHash?hashCheck(model):''}${state.step===2&&state.done[state.os].includes(2)?(model.embedding?'<div class="guide-finished"><strong>A vector printed? The engine is ready.</strong>Start it with --server and send your texts to /v1/embeddings. No new download is needed.</div>':'<div class="guide-finished"><strong>Chat open? Enjoy your workspace!</strong>Next time, just start Pithos from its folder. No new download is needed.</div>'):''}`;
   document.querySelector('#guide-back').disabled=state.step===0;
-  document.querySelector('#guide-next').innerHTML=(state.step===2?'I have opened the chat':'I have completed this step')+icon(state.step===2?'check':'arrow');
+  document.querySelector('#guide-next').innerHTML=(state.step===2?(model.embedding?'I have my first vector':'I have opened the chat'):'I have completed this step')+icon(state.step===2?'check':'arrow');
   saveState();
   renderModel();
   renderMode();
@@ -224,7 +268,7 @@ function renderModel() {
     return button;
   }));
   // more memory runs the smaller models too: a link to the tier below
-  const below=[4,8,12,16].filter(t=>t<m.tier);
+  const below=[2,4,8,12,16].filter(t=>t<m.tier);
   if(below.length){
     const more=document.createElement('button');
     more.type='button';more.className='tier-more';
@@ -270,7 +314,12 @@ function renderMode() {
   document.querySelector('#hero-context').textContent=windows?'WINDOWS / NATIVE':state.os==='wsl'?'UBUNTU / WSL2':'LINUX / LOCAL';
   document.querySelector('#hero-prompt').textContent=windows?'PS>':'$';
   const m=MODELS[state.model];
-  const config=m.decision?{
+  const config=m.embedding?{
+    browser:{title:'No chat: vectors for your code.',description:'An embedding model has no chat page. Start the server and send your texts to /v1/embeddings from your code, as in the search example further down this page.',command:`${binary} --server`,followup:'Endpoint: http://127.0.0.1:8080/v1/embeddings',shot:'terminal'},
+    terminal:{title:'One vector, from the command line.',description:'--embed prints the vector of a text as a JSON array: 1,024 numbers of length 1, so the dot product of two vectors is their cosine.',command:`${binary} --embed "query: What is the capital of France?"`,followup:'Start a passage with "document: ".',shot:'terminal'},
+    agent:{title:'The agent needs a chat model.',description:`An embedding model gives vectors; it does not write or run commands. Choose a chat model above for the agent, and keep ${m.name} for search.`,command:`${binary} --server`,followup:'Vectors: http://127.0.0.1:8080/v1/embeddings',shot:'terminal'},
+    api:{title:'Connect an application to the engine.',description:'OpenAI\'s POST /v1/embeddings: input a string or an array of strings, encoding_format float or base64. Code written for OpenAI\'s Python client works by changing the address.',command:`${binary} --server`,followup:'API base URL: http://127.0.0.1:8080/v1',shot:'terminal'}
+  }[activeMode]:m.decision?{
     browser:{title:'Your browser asks the questions.',description:'After setup, start the server and open its /decide page: write a state, add a picture and typed questions, and read every answer with its probability.',command:`${binary} --server${cpu}`,followup:'Then open http://127.0.0.1:8080/decide in your browser.',shot:'decide'},
     terminal:{title:'One request, from the command line.',description:'Write the state and the questions in a JSON file, in Liquid\'s request format; the answers come back as JSON on standard output.',command:`${binary} --decide request.json${cpu}`,followup:'Pictures can be file paths in "images".',shot:'terminal'},
     agent:{title:'The agent needs a chat model.',description:`A decision model answers questions; it does not write or run commands. Choose a chat model above for the agent, and keep ${m.name} for decisions.`,command:`${binary} --server${cpu}`,followup:'Questions: http://127.0.0.1:8080/decide',shot:'terminal'},

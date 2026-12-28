@@ -172,7 +172,9 @@ For speech, [LFM3-Audio-2B](#lfm3-audio-2b-speech-input-and-output-experimental)
 conversations; [LFM3-Omni-2B](#lfm3-omni-2b-sees-hears-and-speaks-experimental) (experimental, 1.9 GiB
 with its projector) does the same and also sees pictures and videos. For search,
 [LFM2.5-Embedding-350M](#lfm25-embedding-350m-vectors-for-search) (679 MiB, or 362 MiB as Q8_0)
-turns texts into vectors.
+turns texts into vectors. With 1 or 2 GB of RAM, the small dense LFM2.5 chat models (experimental:
+230M, 350M, 1.2B-Instruct and 1.2B-Thinking, 146 to 697 MiB) answer quickly; see
+[the dense LFM2.5 models](#dense-lfm25-models).
 
 Pithos uses by default the file **`LFM2.5-24B-A2B-Q4_K_M.gguf`** from Liquid AI's public repository
 [LiquidAI/LFM2.5-24B-A2B-GGUF](https://huggingface.co/LiquidAI/LFM2.5-24B-A2B-GGUF). No account
@@ -898,6 +900,7 @@ bash build.sh --list-models      # the models it can download (models.tsv), with
 bash build.sh --download-model   # also download/verify the reference 24B model
 bash build.sh --download-model=lfm2.5-8b              # the 8B MoE instead (4.8 GiB)
 bash build.sh --download-model=lfm3-1.7b              # the small model instead (1.0 GiB)
+bash build.sh --download-model=lfm2.5-1.2b            # a 1.2B dense chat model (697 MiB)
 bash build.sh --download-model=lfm3-1.7b,lfm2.5-24b   # two of them
 bash build.sh --download-model=lfm3-audio-2b          # the speech model and its audio projector (1.2 GiB)
 bash build.sh --download-model=qwen4-35b              # Qwen4, its two files (21.8 GiB)
@@ -1843,7 +1846,7 @@ a Q4_0 file runs on the CPU): MoE models keep their hot experts and dense layers
 models (LFM3, LFM2.5-230M / 350M / VL-450M) all their layers. Validated so far: LFM2.5-24B-A2B,
 LFM2.5-8B-A1B and LFM3-1.7B.
 
-Dense LFM2.5 models (230M, 350M, 1.2B-Instruct / Thinking, and VL-450M for text; no vision
+<a id="dense-lfm25-models"></a>Dense LFM2.5 models (230M, 350M, 1.2B-Instruct / Thinking, and VL-450M for text; no vision
 projector) and the earlier LFM2-2.6B use the template's own generation prompt: an instruct model
 answers directly and 1.2B-Thinking opens `<think>` by itself; Pithos neither forces nor blocks
 the think tags. The template has no thinking switch, so `--reasoning off` leaves the reasoning to
@@ -1852,6 +1855,12 @@ declare `lfm2.attention.causal = false`, Pithos runs LFM2.5-Embedding (CLS pooli
 [embeddings](#lfm25-embedding-350m-vectors-for-search)); the other bidirectional encoders, such as
 LFM2.5-Encoder-230M and LFM2.5-Encoder-350M, are rejected with a clear message, because Pithos has
 no masked-token mode. Use llama.cpp (`--embeddings --pooling none`) for those.
+
+`bash build.sh --download-model=lfm2.5-230m` (or `lfm2.5-350m`, `lfm2.5-1.2b`,
+`lfm2.5-1.2b-thinking`) fetches and verifies their Q4_K_M files (146, 219, 697 and 697 MiB;
+license LFM1.0). The whole model fits in the VRAM of a small GPU. On the test laptop
+(`--bench`, warm) they generate 152, 126, 40 and 36 tok/s on the CPU, and 320, 237, 127 and
+125 tok/s with Vulkan.
 
 `lfm3` adds to LFM2: an RMSNorm on the output of every block before the residual sum (sandwich
 norm), a sigmoid gate per head on the attention output, sliding-window attention (256 tokens) on 5
