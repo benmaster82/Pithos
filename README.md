@@ -557,6 +557,23 @@ build/pithos -m models/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf -i
 build/pithos -m models/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf --server --open
 ```
 
+The GGUFs of other quantizers work too. One is
+[AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF),
+a version of the model with its refusals removed (abliteration). Its smallest file, `AD-IQ2_XXS`, is
+21.6 GiB in two files and quantizes the n-gram projections to Q6_K, where unsloth keeps them in
+BF16; Pithos reads both. On the head of this README in 512-token chunks its perplexity is 4.1405
+(Vulkan 4.1446) against llama.cpp b12977's 4.0880, and with `--bench 512,128` it reads the prompt at
+57 tok/s and generates at 17.4 tok/s with Vulkan (21 and 6.0 on the CPU), as the unsloth file.
+
+| | |
+|---|---|
+| Files | `Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS-00001-of-00002.gguf` and `-00002-of-00002.gguf` |
+| Sizes | 11,619,170,592 and 11,520,258,240 bytes |
+| SHA-256 | `826c0e808837462bef133e96af5e3d32d36ad73d2b55aa73287af796e2ae1597`, `49b857ad091ade192fedea77effbb613853803ec78cfef2a021d0502106ad089` |
+| License | Apache 2.0 (see the model card) |
+
+`bash build.sh --download-model=qwen4-35b-uncensored` downloads and checks both files.
+
 ### Inkling 2 Mini (experimental)
 [thinkingmachines/Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) is a looped
 transformer: 24 layers, the middle 12 of which run three times with the same weights, so each token

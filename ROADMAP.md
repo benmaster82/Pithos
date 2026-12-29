@@ -225,6 +225,11 @@ Vectors for search (`--embed`, `/v1/embeddings`), the same as Liquid's with the 
   LFM2.5-Encoder models: refused for now.
 
 ## Done
+- v0.9.7: Qwen4 GGUFs whose n-gram projections (`ple_key`, `ple_value`) are quantized, as Q6_K in
+  AtomicChat's Uncensored files: the gathered rows are multiplied as int8 blocks, BF16 ones as before;
+  `build.sh --download-model=qwen4-35b-uncensored`, and the small dense LFM2.5 models
+  (`lfm2.5-230m`, `-350m`, `-1.2b`, `-1.2b-thinking`). Every other model gives the same answers
+  as in v0.9.6.
 - v0.9.6: LFM2.5-Embedding-350M: an `lfm2` GGUF with `attention.causal = false` and CLS pooling is
   an embedding model (bidirectional attention, the short convolution centred on its token, the
   first token's state after the final norm, length 1); `--embed`, OpenAI's `/v1/embeddings` (float
