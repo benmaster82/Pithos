@@ -97,6 +97,13 @@ static int load_mat_f32(Model *m, Mat *mat, const char *name, char *err, int err
     return 1;
 }
 
+/* a matrix that may be BF16 (converted to F32 as above) or of a type the matmuls read directly */
+static int load_mat_bf16_or_quant(Model *m, Mat *mat, const char *name, char *err, int errlen) {
+    const GGUFTensor *t = gguf_tensor(&m->gguf, name);
+    if (t && t->type != GGML_BF16 && t->type != GGML_F16) return load_mat(m, mat, name, 1, err, errlen) > 0;
+    return load_mat_f32(m, mat, name, err, errlen);
+}
+
 static const float *load_f32(Model *m, const char *name, int n, int required, char *err, int errlen) {
     const GGUFTensor *t = gguf_tensor(&m->gguf, name);
     if (!t) {
@@ -476,8 +483,9 @@ static int load_qwen4(Model *m, char *err, int errlen) {
         }
         if (l == m->ple_layer) {
             if (!L->is_delta) { snprintf(err, errlen, "qwen4exp: the PLE layer is not a DeltaNet layer"); return 0; }
-            REQ(load_mat_f32(m, &L->ple_key, T("ple_key.weight"), err, errlen));
-            REQ(load_mat_f32(m, &L->ple_value, T("ple_value.weight"), err, errlen));
+            /* BF16 in unsloth's files, Q6_K in others */
+            REQ(load_mat_bf16_or_quant(m, &L->ple_key, T("ple_key.weight"), err, errlen));
+            REQ(load_mat_bf16_or_quant(m, &L->ple_value, T("ple_value.weight"), err, errlen));
             REQP(L->ple_norm_key = load_f32(m, T("ple_norm_key.weight"), HD, 1, err, errlen));
             REQP(L->ple_norm_query = load_f32(m, T("ple_norm_query.weight"), HD, 1, err, errlen));
             REQP(L->ple_norm_conv = load_f32(m, T("ple_norm_conv.weight"), HD, 1, err, errlen));
@@ -3539,9 +3547,11 @@ static void ple_block(Context *c, const Layer *L, int n) {
     const int K = m->ple_conv_k, dil = m->ple_ngram, hist = (K - 1) * dil;
     float *hs = c->conv + c->ple_state;         /* [hist][HD], oldest first */
     ple_gather(c, n);
-    job_clear(c);   /* the projections are F32 (BF16 in the file) */
-    job_add_f(c, &L->ple_key, c->pe, E, n, c->hcg, HD);
-    job_add_f(c, &L->ple_value, c->pe, E, n, c->out, D);
+    /* the projections are F32 (BF16 in the file) or quantized: then the rows go as int8 blocks */
+    if (L->ple_key.type != GGML_F32 || L->ple_value.type != GGML_F32) quantize_rows(c, c->pe, n, E, c->tq);
+    job_clear(c);
+    job_add_x(c, &L->ple_key, c->pe, c->tq, n, c->hcg, HD);
+    job_add_x(c, &L->ple_value, c->pe, c->tq, n, c->out, D);
     job_run(c, CAT_DENSE);
     for (int t = 0; t < n; t++) {
         float *key = c->hcg + (size_t)t * HD, *q = c->hcx + (size_t)t * HD, *r = c->hcr + (size_t)t * HD;
