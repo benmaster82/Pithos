@@ -71,6 +71,14 @@ int  vk_dense_decide(Vulkan *v, const float *x, int n, const float *rope_cs, con
  * s [n]. Set it before vk_dense_forward. */
 typedef void (*VkMoeFn)(void *arg, int layer, const float *h, const float *lg, const float *pred, int n, float *y, float *s);
 void vk_dense_set_moe(Vulkan *v, VkMoeFn fn, void *arg);
+/* A prompt chunk of the qwen35moe pass on a discrete GPU with the experts in VRAM: its routed
+ * experts run there too, every one of them (those not in VRAM go up from RAM, layer by layer). At
+ * every MoE layer route gets the router logits lg [n][n_expert + 1] and writes each token's
+ * n_expert_used experts sel [n][K], their weights w [n][K] and the shared expert's gate s [n];
+ * pool's threads pack the weights for the upload. NULL route: the CPU computes them (moe). */
+typedef void (*VkRouteFn)(void *arg, int layer, const float *lg, int n, int *sel, float *w, float *s);
+struct ThreadPool;
+void vk_dense_set_route(Vulkan *v, VkRouteFn fn, void *arg, struct ThreadPool *pool);
 /* Qwen4: the next vk_dense_forward's n-gram embedding rows [n][ple_n_heads * ple_dim] and token
  * ids [n] (the CPU gathers the rows from the table on disk); the caller keeps them alive. */
 void vk_q4_set_ple(Vulkan *v, const float *rows, const int *tokens);

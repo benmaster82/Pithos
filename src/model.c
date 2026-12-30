@@ -2498,20 +2498,10 @@ static void predict_next_experts(Context *c, int layer) {
     c->pred_layer = ln;
 }
 
-static void moe_ffn(Context *c, const Layer *L, int layer, int n) {
+/* each token's experts from the router logits in rlog: sel [n][K] and their weights selw */
+static void moe_route(Context *c, const Layer *L, int layer, int n) {
     const Model *m = c->m;
-    const int D = m->dim, nbd = D / QK_K, E = m->n_expert, K = m->n_expert_used, F = m->ff_exp;
-    const int nbf = F / QK_K;
-    double t0 = time_sec();
-
-    /* router (f32) */
-    if (!c->rlog_ready) {
-        job_clear(c);
-        job_add_f(c, &L->router, c->h, D, n, c->rlog, E);
-        job_run(c, CAT_ROUTER);
-    }
-
-    int cnt[MAX_EXPERT] = {0}, off[MAX_EXPERT + 1];
+    const int E = m->n_expert, K = m->n_expert_used;
     for (int t = 0; t < n; t++) {
         float *lg = c->rlog + (size_t)t * E;
         float p[MAX_EXPERT], sc[MAX_EXPERT];
@@ -2541,13 +2531,30 @@ static void moe_ffn(Context *c, const Layer *L, int layer, int n) {
             for (int k = 0; k < K; k++) w[k] /= wsum;
         if (m->exp_scale > 0) for (int k = 0; k < K; k++) w[k] *= m->exp_scale;   /* MiniCPM5: 3.66 */
     }
+}
+
+static void moe_ffn(Context *c, const Layer *L, int layer, int n) {
+    const Model *m = c->m;
+    const int D = m->dim, nbd = D / QK_K, E = m->n_expert, K = m->n_expert_used, F = m->ff_exp;
+    const int nbf = F / QK_K;
+    double t0 = time_sec();
+
+    /* router (f32) */
+    if (!c->rlog_ready) {
+        job_clear(c);
+        job_add_f(c, &L->router, c->h, D, n, c->rlog, E);
+        job_run(c, CAT_ROUTER);
+    }
+
+    int cnt[MAX_EXPERT] = {0}, off[MAX_EXPERT + 1];
+    moe_route(c, L, layer, n);
 
     /* (token, expert) pairs whose expert is cached in VRAM run on the GPU, concurrently
      * with the CPU computing the others (Vulkan: up to VK_MOE_MAX of them, prompt chunks have more) */
     int ng = 0;
     const int vk = !c->gpu && c->vk_exp && vk_moe_ready(c->vk, n * K < VK_MOE_MAX ? n * K : VK_MOE_MAX);
     if (c->dx_pick) {   /* the experts of the n tokens in memory first, those that landed in GPU slots stay for the pass */
-        int es[MAX_EXPERT], ne = 0, used[MAX_EXPERT] = {0};
+        int es[MAX_EXPERT] = {0}, ne = 0, used[MAX_EXPERT] = {0};
         for (int i = 0; i < n * K; i++)
             if (!used[c->sel[i]]++) es[ne++] = c->sel[i];
         experts_need(c, layer, es, ne);
@@ -2834,6 +2841,24 @@ static void vk_moe(void *arg, int layer, const float *h, const float *lg, const 
     memcpy(y, c->out, sizeof(float) * (size_t)n * D);
 }
 
+/* a prompt chunk's routed experts all on the Vulkan GPU (vk_dense_set_route): the CPU only chooses them */
+static void vk_route(void *arg, int layer, const float *lg, int n, int *sel, float *w, float *s) {
+    Context *c = (Context *)arg;
+    const Model *m = c->m;
+    const Layer *L = &m->layers[layer];
+    const int E = m->n_expert, K = m->n_expert_used;
+    const double t0 = time_sec();
+    for (int t = 0; t < n; t++) {
+        memcpy(c->rlog + (size_t)t * E, lg + (size_t)t * (E + 1), sizeof(float) * (size_t)E);
+        s[t] = L->sh_inp ? 1.f / (1.f + expf(-lg[(size_t)t * (E + 1) + E])) : 1.f;
+    }
+    moe_route(c, L, layer, n);
+    memcpy(sel, c->sel, sizeof(int) * (size_t)n * K);
+    memcpy(w, c->selw, sizeof(float) * (size_t)n * K);
+    c->stats.gpu_experts += (uint64_t)n * K;
+    c->stats.t_moe_route += time_sec() - t0;
+}
+
 static void ik_moe(Context *c, const Layer *L, int ip, int n);
 static void ple_gather(Context *c, int n);
 static void qsa_select(Context *c, const Layer *L, int n);
@@ -2929,6 +2954,7 @@ static void forward_vk(Context *c, const int *tokens, int n, float *logits) {
         rope_tables(c, pos0 + t, rope + (size_t)t * hd, rope_swa + (size_t)t * hd);
     }
     vk_dense_set_moe(c->vk, m->ik ? vk_moe_ik : vk_moe, c);
+    vk_dense_set_route(c->vk, m->ik ? NULL : vk_route, c, c->pool);
     c->ik_step = 0;
     if (m->hc) {   /* Qwen4: the n-gram embedding rows, read here from the table on disk */
         c->toks = tokens;

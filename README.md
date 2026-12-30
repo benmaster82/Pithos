@@ -586,19 +586,21 @@ tools in its own XML format, which the server turns into OpenAI tool calls, so t
 and opencode work with it. The Q4_K_M file is 8.5 GiB: the whole model stays in 16 GB of RAM, and the
 disk is read only at the start.
 
-With Vulkan (the default on a discrete GPU) every layer runs on the GPU and the routed experts on the
-CPU, as for the Qwen models; the most used experts also live in the VRAM that is left (about 1,200 of
-the 4,320, 2.4 GB, on a 4 GB GPU), and the GPU computes them while the CPU computes the others.
+With Vulkan (the default on a discrete GPU) every layer runs on the GPU. While it generates, the routed
+experts run on the CPU, as for the Qwen models, except the most used ones, which live in the VRAM that
+is left (about 970 of the 4,320, 1.9 GB, on a 4 GB GPU) and which the GPU computes meanwhile. A prompt
+of 160 tokens or more has too many experts for the CPU (16 per token): the GPU computes all of them,
+layer by layer. The experts not in VRAM go up from RAM through the GPU's copy engine while the GPU
+computes the layer before, so the prompt runs at the GPU's speed, whatever the CPU's temperature.
 
 | MiniCPM5-15B-A2.5B Q4_K_M on the reference laptop (6-core CPU, 16 GB, 4 GB laptop GPU), `--bench 512,128`, warm | Prompt | Generation |
 |---|---:|---:|
 | llama.cpp b12977, CPU only | 42.3 tok/s | 13.5 tok/s |
 | Pithos, CPU only (`--gpu off`) | 36.7–37.0 tok/s | 13.8–14.0 tok/s |
 | llama.cpp b12977, Vulkan, the experts of 8 layers in VRAM (`-ngl 99 -ncmoe 20`, its best on this GPU) | 119.7 tok/s | 19.0 tok/s |
-| **Pithos, Vulkan (default here)** | **69–70 tok/s** | **30.2–31.0 tok/s** |
+| **Pithos, Vulkan (default here)** | **145–146 tok/s** | **34.1–34.4 tok/s** |
 
-Two runs each (2026-12-30). llama.cpp reads the prompt faster with the GPU: it sends the experts
-that stay in RAM to the GPU for long prompts, where Pithos computes them on the CPU.
+Two runs each (2026-12-30); the prompt again after the generation: 130–147 tok/s.
 
 The tokenizer gives the same ids as llama.cpp, the chat template the same text as the model's Jinja
 template (system, tools, reasoning, tool calls and results), and the perplexity matches llama.cpp
@@ -1857,7 +1859,7 @@ checkpoint and only processes the rest:
 
 | `--gpu` | What runs on the GPU | Best for |
 |---|---|---|
-| `auto` (default) | dense models (LFM3), Qwen3.6, Qwen4, MiniCPM5 and Inkling 2 Mini: the whole forward pass through Vulkan, on a **discrete NVIDIA GPU** only (the Qwen models, MiniCPM5 and Inkling keep their most used experts in VRAM, the others run on the CPU); the LFM2.5 models with experts (24B and 8B), or without such a GPU: OpenCL as below, on a dedicated GPU; otherwise the CPU | not having to choose |
+| `auto` (default) | dense models (LFM3), Qwen3.6, Qwen4, MiniCPM5 and Inkling 2 Mini: the whole forward pass through Vulkan, on a **discrete NVIDIA GPU** only (the Qwen models, MiniCPM5 and Inkling keep their most used experts in VRAM, the others run on the CPU; MiniCPM5's prompts of 160 tokens or more run all their experts on the GPU); the LFM2.5 models with experts (24B and 8B), or without such a GPU: OpenCL as below, on a dedicated GPU; otherwise the CPU | not having to choose |
 | `vulkan` | the whole forward pass of dense models, Qwen3.6 and Inkling 2 Mini; the matmuls of the LFM2.5 models with experts (Windows, Linux; experimental) | LFM3, Qwen3.6 and Inkling 2 Mini, fastest measured |
 | `d3d12` | the same through Direct3D 12 (Windows; Xbox in Game mode); for the LFM2.5 models with experts, every step of a token and of a prompt on the GPU but the choice of the experts, which the CPU makes at each layer, computing itself those the GPU does not hold | LFM3 on Windows, the Xbox |
 | `opencl` | hot experts and all dense layers in VRAM, the other experts on the CPU in parallel; on a dedicated GPU with an int8 dot product in hardware, the prompt matmuls and the resident experts of the prompt too | the MoE models (LFM2.5-24B, 8B), fastest measured |

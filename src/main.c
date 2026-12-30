@@ -1247,6 +1247,9 @@ static int real_main(int argc, char **argv) {
         const int pb = !a.batch_set && cl_only ? gpu_prompt_batch(dev) : 0;
         if (pb > a.n_batch) a.n_batch = pb;
     }
+    /* qwen35moe and MiniCPM5 on Vulkan: a prompt chunk's routed experts go up to the GPU layer by
+     * layer, the largest chunks share that upload among the most tokens */
+    if (!a.batch_set && m.n_expert > 0 && m.q_gate && !m.hc && !m.ik && (a.gpu_auto || (a.gpu_use & USE_VK))) a.n_batch = 512;
     ThreadPool *pool = pool_create(a.threads);
     Context *ctx = ctx_create(&m, pool, a.n_ctx, a.n_batch);
     if (!ctx) { fprintf(stderr, "error: not enough memory for the context\n"); return 1; }

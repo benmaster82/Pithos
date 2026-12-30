@@ -1025,6 +1025,78 @@ void attn_tile(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
         [unroll] for (uint k3 = 0; k3 < 8; k3++) stu(C0.w + 4 * (t2 * D + h * hd + d0 + k3), acc[k3] * inv);
     }
 }
+
+// qattn for a tile of 16 tokens of one q head of a prompt chunk, as attn_tile: token t reads the
+// positions up to its own, the output times the elementwise gate. hd 128. Groups: q heads, tiles
+// of 16 tokens.  C0: hd, q, gate, out   C1: k cache of this layer, v cache, kvd, qd
+// C2: position of the chunk's first token, q heads per kv head   C3: 1/sqrt(hd), n
+[numthreads(256, 1, 1)]
+void qattn_tile(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
+    const uint hd = C0.x, h = gid.x, t0 = gid.y * 16, n = C3.y, kh = h / C2.y, kvd = C1.z, qd = C1.w, p0 = C2.x;
+    const uint kb = C1.x + 2 * kh * hd, vb = C1.y + 2 * kh * hd;
+    const float scale = asfloat(C3.x);
+    for (uint i = li; i < 16 * 128; i += 256) {
+        const uint r = i / 128, d = i % 128, t = min(t0 + r, n - 1);
+        tq[r][d] = ldu(C0.y + 4 * (t * qd + h * hd + d));
+    }
+    if (li < 16) {
+        trm[li] = -1e30;
+        trs[li] = 0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    const uint end = p0 + min(t0 + 16, n);   // the tile's last position read, plus one
+    const uint row = li / 16, d0 = (li % 16) * 8;
+    float acc[8];
+    [unroll] for (uint k0 = 0; k0 < 8; k0++) acc[k0] = 0;
+    for (uint base = 0; base < end; base += 32) {
+        for (uint i2 = li; i2 < 32 * 64; i2 += 256) {
+            const uint jr = i2 / 64, q = i2 % 64, j = min(base + jr, end - 1);
+            const uint wk = KV.Load(kb + 2 * j * kvd + 4 * q), wv = KV.Load(vb + 2 * j * kvd + 4 * q);
+            tk[jr][2 * q] = f16tof32(wk);
+            tk[jr][2 * q + 1] = f16tof32(wk >> 16);
+            tv[jr][2 * q] = f16tof32(wv);
+            tv[jr][2 * q + 1] = f16tof32(wv >> 16);
+        }
+        GroupMemoryBarrierWithGroupSync();
+        for (uint i3 = li; i3 < 16 * 32; i3 += 256) {
+            const uint r = i3 / 32, jj = i3 % 32, j = base + jj;
+            float d = 0;
+            for (uint q2 = 0; q2 < 128; q2++) d += tq[r][q2] * tk[jj][q2];
+            tp[r][jj] = j <= p0 + t0 + r && j < end ? d * scale : -1e30;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if (li < 16) {   // the running softmax of each token
+            float m = trm[li];
+            for (uint j2 = 0; j2 < 32; j2++) m = max(m, tp[li][j2]);
+            const float c = exp(trm[li] - m);
+            float s = trs[li] * c;
+            for (uint j3 = 0; j3 < 32; j3++) {
+                const float e = tp[li][j3] > -1e29 ? exp(tp[li][j3] - m) : 0;
+                tp[li][j3] = e;
+                s += e;
+            }
+            trm[li] = m;
+            trs[li] = s;
+            trc[li] = c;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        const float c2 = trc[row];
+        [unroll] for (uint k1 = 0; k1 < 8; k1++) acc[k1] *= c2;
+        for (uint j4 = 0; j4 < 32; j4++) {
+            const float p = tp[row][j4];
+            [unroll] for (uint k2 = 0; k2 < 8; k2++) acc[k2] += p * tv[j4][d0 + k2];
+        }
+        GroupMemoryBarrierWithGroupSync();   // the next block rewrites tk, tv, tp
+    }
+    const uint t2 = t0 + row;
+    if (t2 < n) {
+        const float inv = 1 / trs[row];
+        [unroll] for (uint k3 = 0; k3 < 8; k3++) {
+            const uint o = 4 * (t2 * qd + h * hd + d0 + k3);
+            stu(C0.w + o, acc[k3] * inv * ldu(C0.z + o));
+        }
+    }
+}
 #endif
 
 #ifdef PITHOS_VK

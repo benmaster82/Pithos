@@ -26,9 +26,15 @@ ByteAddressBuffer W : register(t0);     // weight rows, wrow bytes apart
 RWByteAddressBuffer X : register(u1);   // Q8_K activation rows, xrow bytes apart (the decode pass's scratch)
 RWByteAddressBuffer O : register(u0);   // out[t * orow + r], floats
 
+#ifdef MM_GROUPED
+cbuffer P : register(b0) {
+    uint rows, nb, nt, wrow, xrow, orow, xmap, woff;
+};
+#else
 cbuffer P : register(b0) {
     uint rows, nb, nt, wrow, xrow, orow;    // nb: 256-element blocks per row
 };
+#endif
 
 #ifndef Q8_BYTES
 #define Q8_BYTES 292                // Q8_K block: float d at Q8_D, 256 int8 at Q8_QS
@@ -57,6 +63,27 @@ cbuffer P : register(b0) {
 #define MV_BASES const uint wbase = XT.Load(8 * t) + r * wrow, xbase = XT.Load(8 * t + 4) * xrow
 #else
 #define MV_BASES const uint wbase = r * wrow, xbase = t * xrow
+#endif
+
+#ifdef MM_GROUPED
+// the routed experts of a prompt chunk (Vulkan): tile y of the output is entry y of XT, (byte
+// offset of its expert in W, first row, rows): 64 rows of one expert at most. Its input rows are
+// those of X, through the map at byte xmap of XT unless xmap is NONE; the matrix is at woff from
+// the expert's offset.
+[[vk::binding(9, 0)]] ByteAddressBuffer XT : register(t5);
+static uint mm_lim, mm_w0;
+#define MM_TILE const uint4 te = XT.Load4(16 * gid.y); \
+    const uint r0 = gid.x * 64, t0 = te.y; \
+    mm_lim = te.y + te.z; \
+    mm_w0 = te.x + woff
+#define MM_XROW(i) (xmap != 0xffffffffu ? XT.Load(xmap + 4 * min(i, mm_lim - 1)) : min(i, mm_lim - 1))
+#define MM_W0 mm_w0
+#define MM_NT mm_lim
+#else
+#define MM_TILE const uint r0 = gid.x * 64, t0 = gid.y * 64
+#define MM_XROW(i) min(i, nt - 1)
+#define MM_W0 0
+#define MM_NT nt
 #endif
 
 groupshared float4 Ws[32 * 16];     // [k][row / 4]
@@ -92,7 +119,7 @@ void accumulate(uint tr, uint tt, inout float4 a0, inout float4 a1, inout float4
 }
 
 void store_token(uint r0, uint t, uint tr, float4 a) {
-    if (t >= nt) return;
+    if (t >= MM_NT) return;
     const uint r = r0 + tr * 4, o = (t * orow + r) * 4;
     if (r + 0 < rows) O.Store(o + 0, asuint(a.x));
     if (r + 1 < rows) O.Store(o + 4, asuint(a.y));
@@ -112,10 +139,10 @@ void store(uint r0, uint t0, uint tr, uint tt, float4 a0, float4 a1, float4 a2, 
 // q4_K block: half d, half dmin, 12 bytes of 6-bit scales and mins, 128 bytes of nibbles
 [numthreads(256, 1, 1)]
 void mm_q4_K(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
-    const uint r0 = gid.x * 64, t0 = gid.y * 64;
+    MM_TILE;
     const uint slot = li >> 2, part = li & 3;   // loading: row / token `slot`, values part*8 .. +8
     const uint tr = li & 15, tt = li >> 4;      // computing: rows tr*4 .. +4, tokens tt*4 .. +4
-    const uint wbase = min(r0 + slot, rows - 1) * wrow, xbase = min(t0 + slot, nt - 1) * xrow;
+    const uint wbase = MM_W0 + min(r0 + slot, rows - 1) * wrow, xbase = MM_XROW(t0 + slot) * xrow;
     float4 a0 = 0, a1 = 0, a2 = 0, a3 = 0;
     for (uint b = 0; b < nb; b++) {
         const uint wb = wbase + b * Q4K_BYTES;
@@ -150,10 +177,10 @@ void mm_q4_K(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
 // repacked q6_K block (Q6_* offsets): half d (+2 bytes padding), ql[128], qh[64], int8 scales[16]
 [numthreads(256, 1, 1)]
 void mm_q6_K(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
-    const uint r0 = gid.x * 64, t0 = gid.y * 64;
+    MM_TILE;
     const uint slot = li >> 2, part = li & 3;
     const uint tr = li & 15, tt = li >> 4;
-    const uint wbase = min(r0 + slot, rows - 1) * wrow, xbase = min(t0 + slot, nt - 1) * xrow;
+    const uint wbase = MM_W0 + min(r0 + slot, rows - 1) * wrow, xbase = MM_XROW(t0 + slot) * xrow;
     float4 a0 = 0, a1 = 0, a2 = 0, a3 = 0;
     for (uint b = 0; b < nb; b++) {
         const uint wb = wbase + b * Q6K_BYTES;
@@ -186,10 +213,10 @@ void mm_q6_K(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
 // repacked q8_0 (Vulkan only): 8 blocks of 32 values as int8 qs[256], then their 8 half scales
 [numthreads(256, 1, 1)]
 void mm_q8_0(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
-    const uint r0 = gid.x * 64, t0 = gid.y * 64;
+    MM_TILE;
     const uint slot = li >> 2, part = li & 3;
     const uint tr = li & 15, tt = li >> 4;
-    const uint wbase = min(r0 + slot, rows - 1) * wrow, xbase = min(t0 + slot, nt - 1) * xrow;
+    const uint wbase = MM_W0 + min(r0 + slot, rows - 1) * wrow, xbase = MM_XROW(t0 + slot) * xrow;
     float4 a0 = 0, a1 = 0, a2 = 0, a3 = 0;
     for (uint b = 0; b < nb; b++) {
         const uint wb = wbase + b * Q80_BYTES;

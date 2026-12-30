@@ -56,6 +56,7 @@ void vk_dense_kv(Vulkan *v, uint16_t *kc, uint16_t *vc, int r0, int r1, int to_g
 }
 void vk_dense_conv(Vulkan *v, float *conv, int to_gpu) { (void)v; (void)conv; (void)to_gpu; }
 void vk_dense_set_moe(Vulkan *v, VkMoeFn fn, void *arg) { (void)v; (void)fn; (void)arg; }
+void vk_dense_set_route(Vulkan *v, VkRouteFn fn, void *arg, struct ThreadPool *pool) { (void)v; (void)fn; (void)arg; (void)pool; }
 void vk_q4_set_ple(Vulkan *v, const float *rows, const int *tokens) { (void)v; (void)rows; (void)tokens; }
 void vk_q4_set_sel(Vulkan *v, VkSelFn fn, void *arg) { (void)v; (void)fn; (void)arg; }
 const float *vk_q4_attn_in(const Vulkan *v, int layer) { (void)v; (void)layer; return NULL; }
@@ -100,7 +101,7 @@ typedef struct VkCommandBuffer_T *VkCommandBuffer;
 typedef uint64_t VkQueryPool;
 typedef struct { int sType; const void *pNext; VkFlags flags; int queryType; uint32_t queryCount; VkFlags stats; } VkQueryPoolCreateInfo;
 typedef uint64_t VkBuffer, VkDeviceMemory, VkShaderModule, VkPipeline, VkPipelineLayout, VkPipelineCache,
-    VkDescriptorSetLayout, VkDescriptorPool, VkDescriptorSet, VkCommandPool, VkFence, VkSampler;
+    VkDescriptorSetLayout, VkDescriptorPool, VkDescriptorSet, VkCommandPool, VkFence, VkSampler, VkSemaphore;
 
 #define VK_SUCCESS 0
 #define VK_NOT_READY 1
@@ -117,7 +118,9 @@ enum {
     ST_COMMAND_BUFFER_ALLOCATE_INFO = 40, ST_COMMAND_BUFFER_BEGIN_INFO = 42, ST_MEMORY_BARRIER = 46
 };
 
+#define QUEUE_GRAPHICS 0x1u
 #define QUEUE_COMPUTE 0x2u
+#define QUEUE_TRANSFER 0x4u
 #define MEM_DEVICE_LOCAL 0x1u
 #define MEM_HOST_VISIBLE 0x2u
 #define MEM_HOST_COHERENT 0x4u
@@ -282,6 +285,7 @@ typedef struct {
     const void *pSignalSemaphores;
 } VkSubmitInfo;
 typedef struct { int sType; const void *pNext; VkFlags flags; } VkFenceCreateInfo;
+typedef struct { int sType; const void *pNext; VkFlags flags; } VkSemaphoreCreateInfo;
 
 typedef void(VKAPI *PFN_void)(void);
 typedef struct {
@@ -334,6 +338,8 @@ typedef struct {
                                     const void *, uint32_t, const void *);
     VkResult(VKAPI *QueueSubmit)(VkQueue, uint32_t, const VkSubmitInfo *, VkFence);
     VkResult(VKAPI *CreateFence)(VkDevice, const VkFenceCreateInfo *, const void *, VkFence *);
+    VkResult(VKAPI *CreateSemaphore)(VkDevice, const VkSemaphoreCreateInfo *, const void *, VkSemaphore *);
+    void(VKAPI *DestroySemaphore)(VkDevice, VkSemaphore, const void *);
     void(VKAPI *DestroyFence)(VkDevice, VkFence, const void *);
     VkResult(VKAPI *ResetFences)(VkDevice, uint32_t, const VkFence *);
     VkResult(VKAPI *GetFenceStatus)(VkDevice, VkFence);
@@ -385,7 +391,8 @@ static int vk_load_device(VkApi *vk, VkDevice dev) {
     LOAD(CreateCommandPool); LOAD(DestroyCommandPool); LOAD(ResetCommandPool); LOAD(AllocateCommandBuffers);
     LOAD(BeginCommandBuffer); LOAD(EndCommandBuffer); LOAD(CmdBindPipeline); LOAD(CmdBindDescriptorSets); LOAD(CmdDispatch);
     LOAD(CmdCopyBuffer); LOAD(CmdPipelineBarrier); LOAD(QueueSubmit); LOAD(CreateFence); LOAD(DestroyFence);
-    LOAD(ResetFences); LOAD(GetFenceStatus); LOAD(WaitForFences); LOAD(DeviceWaitIdle);
+    LOAD(ResetFences); LOAD(GetFenceStatus); LOAD(WaitForFences); LOAD(DeviceWaitIdle); LOAD(CreateSemaphore);
+    LOAD(DestroySemaphore);
 #undef LOAD
 #define LOAD_OPT(f) *(void **)&vk->f = (void *)vk->GetDeviceProcAddr(dev, "vk" #f)
     LOAD_OPT(CreateQueryPool); LOAD_OPT(DestroyQueryPool); LOAD_OPT(CmdResetQueryPool); LOAD_OPT(CmdWriteTimestamp);
@@ -429,7 +436,7 @@ enum { K_Q4_K, K_Q6_K, K_Q8_0, N_KERNELS };
 enum { T_RESID, T_QUANT, T_SILU, T_CONV, T_PREP, T_ATTN, T_CONV_CHUNK, T_CONV_STATE, T_ATTN_CHUNK,
        T_MOE_RESID, T_DCONV, T_DREC, T_QPREP, T_QATTN, T_ROUTER, T_COMBINE,
        T_IK_MIX, T_IK_NORM, T_IK_CTL, T_IK_ADD, T_IK_CONV, T_IK_PREP, T_IK_ATTN, T_IK_SITU, T_ATTN_TILE,
-       T_HC_RESID, T_HC_LO, T_HC_MIX, T_PLE_GATE, T_PLE_CONV, T_DREC_SIG, T_QATTN_LIST, N_TOKEN_KERNELS };   /* kernels_dx_token.hlsl */
+       T_HC_RESID, T_HC_LO, T_HC_MIX, T_PLE_GATE, T_PLE_CONV, T_DREC_SIG, T_QATTN_LIST, T_QATTN_TILE, N_TOKEN_KERNELS };   /* kernels_dx_token.hlsl */
 enum { B_U0 = 0, B_U1 = 1, B_U2 = 2, B_T0 = 8, B_T1 = 9, B_CONST = 16 };   /* descriptor bindings */
 
 typedef struct {
@@ -461,7 +468,9 @@ typedef struct {
     VkCommandPool pool;
     VkCommandBuffer cb;
     VkFence fence;
-    VkDescriptorPool dpool;         /* the sets of one submit (reset after it) */
+    VkQueue queue;                  /* NULL: the compute queue */
+    VkSemaphore wsem, ssem;         /* the next submit waits for / signals these, unless 0 */
+    VkDescriptorPool dpool;         /* the sets of one submit (reset after it); 0: a transfer lane */
     int recording, nsets, inflight; /* inflight: kicked, not waited for */
     VkQueryPool qp;                 /* PITHOS_VK_PROF: a timestamp after each dispatch, with its tag */
     int nq;
@@ -480,6 +489,10 @@ struct Vulkan {
     VkQueue queue;
     uint32_t family;
     Lane lanes[2], *ln;             /* the command buffers; ln: the one being recorded */
+    Lane tl[2];                     /* copies on the transfer queue (px), or on the compute one without it */
+    VkQueue tqueue;
+    int tfam;                       /* the transfer-only queue family, or -1 */
+    VkSemaphore sem_up[2], sem_free[2];   /* px: a half of the layer buffer uploaded / read */
     VkDescriptorSetLayout dsl;
     VkPipelineLayout layout;
     VkDescriptorPool cpool;         /* the sets of the cache */
@@ -487,6 +500,7 @@ struct Vulkan {
     int nsets_cached;
     VkPipeline pso[N_KERNELS], pso_mv[N_KERNELS], pso_tok[N_TOKEN_KERNELS];
     VkPipeline pso_mvx[N_KERNELS];  /* pso_mv for the routed experts in VRAM (MV_EXPERTS) */
+    VkPipeline pso_mmg[N_KERNELS];  /* pso for the routed experts of prompt chunks (MM_GROUPED) */
     VkPipeline pso_nvx;             /* the same for NVFP4 (Inkling's experts) */
     VkPipeline pso_iqx;             /* and for its IQ1_S / IQ2 / IQ3_XXS experts */
     VkPipeline pso_q2x;             /* and its Q2_0 ones */
@@ -563,11 +577,15 @@ static void vbuf_free(Vulkan *v, VBuf *b) {
     memset(b, 0, sizeof(*b));
 }
 
-/* a buffer usable as storage and copy source / destination; host: HOST_* */
-static int vbuf_create(Vulkan *v, VBuf *b, VkDeviceSize size, int host) {
+/* a buffer usable as storage and copy source / destination; host: HOST_*; shared: the transfer
+ * queue's copies use it too (px), when there is one */
+static int vbuf_create_ex(Vulkan *v, VBuf *b, VkDeviceSize size, int host, int shared) {
     memset(b, 0, sizeof(*b));
+    const uint32_t fams[2] = {v->family, (uint32_t)v->tfam};
+    const int both = shared && v->tfam >= 0;
     VkBufferCreateInfo bi = {ST_BUFFER_CREATE_INFO, NULL, 0, size,
-                             USAGE_STORAGE | USAGE_UNIFORM | USAGE_TRANSFER_SRC | USAGE_TRANSFER_DST, 0, 0, NULL};
+                             USAGE_STORAGE | USAGE_UNIFORM | USAGE_TRANSFER_SRC | USAGE_TRANSFER_DST, both, both ? 2u : 0u,
+                             both ? fams : NULL};
     if (v->vk.CreateBuffer(v->dev, &bi, NULL, &b->buf) != VK_SUCCESS) { b->buf = 0; return 0; }
     VkMemoryRequirements req;
     v->vk.GetBufferMemoryRequirements(v->dev, b->buf, &req);
@@ -589,6 +607,10 @@ static int vbuf_create(Vulkan *v, VBuf *b, VkDeviceSize size, int host) {
     b->size = size;
     b->map = (uint8_t *)p;
     return 1;
+}
+
+static int vbuf_create(Vulkan *v, VBuf *b, VkDeviceSize size, int host) {
+    return vbuf_create_ex(v, b, size, host, 0);
 }
 
 /* (re)create b with at least `size` bytes */
@@ -637,8 +659,12 @@ static int kick(Vulkan *v) {
         fprintf(stderr, "Vulkan: invalid command buffer\n");
         return 0;
     }
-    VkSubmitInfo si = {ST_SUBMIT_INFO, NULL, 0, NULL, NULL, 1, &v->ln->cb, 0, NULL};
-    const VkResult r = v->vk.QueueSubmit(v->queue, 1, &si, v->ln->fence);
+    Lane *ln = v->ln;
+    const VkFlags stage = PS_ALL;
+    VkSubmitInfo si = {ST_SUBMIT_INFO, NULL, ln->wsem ? 1u : 0u, ln->wsem ? &ln->wsem : NULL, ln->wsem ? &stage : NULL,
+                       1, &ln->cb, ln->ssem ? 1u : 0u, ln->ssem ? &ln->ssem : NULL};
+    const VkResult r = v->vk.QueueSubmit(ln->queue ? ln->queue : v->queue, 1, &si, ln->fence);
+    ln->wsem = ln->ssem = 0;
     if (r != VK_SUCCESS) {
         fprintf(stderr, "Vulkan: the GPU did not complete the work (error %d)\n", (int)r);
         return 0;
@@ -676,7 +702,7 @@ static int wait_gpu(Vulkan *v) {
     v->ln->nq = 0;
     return v->vk.ResetFences(v->dev, 1, &v->ln->fence) == VK_SUCCESS &&
            v->vk.ResetCommandPool(v->dev, v->ln->pool, 0) == VK_SUCCESS &&
-           v->vk.ResetDescriptorPool(v->dev, v->ln->dpool, 0) == VK_SUCCESS;
+           (!v->ln->dpool || v->vk.ResetDescriptorPool(v->dev, v->ln->dpool, 0) == VK_SUCCESS);
 }
 
 /* end the command buffer, run it, wait, and get ready for the next one */
@@ -782,7 +808,7 @@ static int create_pipelines(Vulkan *v) {
     VkDescriptorPoolCreateInfo cpi = {ST_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, SET_CACHE / 2, 2, cps};
     if (v->vk.CreateDescriptorPool(v->dev, &cpi, NULL, &v->cpool) != VK_SUCCESS) return 0;
 
-    static const struct { const unsigned char *code; size_t size; const char *entry; } k[3 * N_KERNELS + N_TOKEN_KERNELS + 5] = {
+    static const struct { const unsigned char *code; size_t size; const char *entry; } k[4 * N_KERNELS + N_TOKEN_KERNELS + 5] = {
         {g_vk_mm_q4_K, sizeof(g_vk_mm_q4_K), "mm_q4_K"}, {g_vk_mm_q6_K, sizeof(g_vk_mm_q6_K), "mm_q6_K"},
         {g_vk_mm_q8_0, sizeof(g_vk_mm_q8_0), "mm_q8_0"},
         {g_vk_mv_q4_K, sizeof(g_vk_mv_q4_K), "mv_q4_K"}, {g_vk_mv_q6_K, sizeof(g_vk_mv_q6_K), "mv_q6_K"},
@@ -804,12 +830,14 @@ static int create_pipelines(Vulkan *v) {
         {g_vk_hc_resid, sizeof(g_vk_hc_resid), "hc_resid"}, {g_vk_hc_lo, sizeof(g_vk_hc_lo), "hc_lo"},
         {g_vk_hc_mix, sizeof(g_vk_hc_mix), "hc_mix"}, {g_vk_ple_gate, sizeof(g_vk_ple_gate), "ple_gate"},
         {g_vk_ple_conv, sizeof(g_vk_ple_conv), "ple_conv"}, {g_vk_delta_rec_sig, sizeof(g_vk_delta_rec_sig), "delta_rec"},
-        {g_vk_qattn_list, sizeof(g_vk_qattn_list), "qattn_list"},
+        {g_vk_qattn_list, sizeof(g_vk_qattn_list), "qattn_list"}, {g_vk_qattn_tile, sizeof(g_vk_qattn_tile), "qattn_tile"},
         {g_vk_mvx_q4_K, sizeof(g_vk_mvx_q4_K), "mv_q4_K"}, {g_vk_mvx_q6_K, sizeof(g_vk_mvx_q6_K), "mv_q6_K"},
         {g_vk_mvx_q8_0, sizeof(g_vk_mvx_q8_0), "mv_q8_0"},
         {g_vk_mvx_nvfp4, sizeof(g_vk_mvx_nvfp4), "mv_nvfp4"}, {g_vk_mvx_iq, sizeof(g_vk_mvx_iq), "mv_iq"},
         {g_vk_mvx_q2_0, sizeof(g_vk_mvx_q2_0), "mv_q2_0"}, {g_vk_mm_f16, sizeof(g_vk_mm_f16), "mm_f16"},
         {g_vk_attn_f32, sizeof(g_vk_attn_f32), "attn_f32"},
+        {g_vk_mmg_q4_K, sizeof(g_vk_mmg_q4_K), "mm_q4_K"}, {g_vk_mmg_q6_K, sizeof(g_vk_mmg_q6_K), "mm_q6_K"},
+        {g_vk_mmg_q8_0, sizeof(g_vk_mmg_q8_0), "mm_q8_0"},
     };
     /* Intel: the matmul kernels built for its GPUs (kernels_dx.hlsl); PITHOS_VK_INTEL=0: the common ones */
     static const struct { const unsigned char *code; size_t size; } intel_k[2 * N_KERNELS] = {
@@ -821,7 +849,7 @@ static int create_pipelines(Vulkan *v) {
     const char *env = getenv("PITHOS_VK_INTEL");
     const int intel = v->props.vendorID == 0x8086 && !(env && env[0] == '0');
     v->mv_rows = intel ? 16 : 8;
-    for (int i = 0; i < 3 * N_KERNELS + N_TOKEN_KERNELS + 5; i++) {
+    for (int i = 0; i < 4 * N_KERNELS + N_TOKEN_KERNELS + 5; i++) {
         const int own = intel && i < 2 * N_KERNELS;
         const unsigned char *code = own ? intel_k[i].code : k[i].code;
         const size_t size = own ? intel_k[i].size : k[i].size;
@@ -842,7 +870,9 @@ static int create_pipelines(Vulkan *v) {
                         : i == 3 * N_KERNELS + N_TOKEN_KERNELS ? &v->pso_nvx
                         : i == 3 * N_KERNELS + N_TOKEN_KERNELS + 1 ? &v->pso_iqx
                         : i == 3 * N_KERNELS + N_TOKEN_KERNELS + 2 ? &v->pso_q2x
-                        : i == 3 * N_KERNELS + N_TOKEN_KERNELS + 3 ? &v->pso_f16 : &v->pso_attn_f32;
+                        : i == 3 * N_KERNELS + N_TOKEN_KERNELS + 3 ? &v->pso_f16
+                        : i == 3 * N_KERNELS + N_TOKEN_KERNELS + 4 ? &v->pso_attn_f32
+                        : &v->pso_mmg[i - 3 * N_KERNELS - N_TOKEN_KERNELS - 5];
         r = v->vk.CreateComputePipelines(v->dev, 0, 1, &ci, NULL, dst);
         v->vk.DestroyShaderModule(v->dev, mod, NULL);
         if (r != VK_SUCCESS) return 0;
@@ -1117,6 +1147,11 @@ static int pick_device(Vulkan *v, int want, char *info, int infolen) {
     v->vk.GetPhysicalDeviceQueueFamilyProperties(v->pd, &nq, qf);
     for (v->family = 0; v->family < nq && !(qf[v->family].queueFlags & QUEUE_COMPUTE); v->family++) {}
     if (v->family == nq) { snprintf(info, (size_t)infolen, "%s has no compute queue", v->props.deviceName); return 0; }
+    /* a transfer-only family (the copy engines of discrete GPUs) for px's uploads; PITHOS_VK_NOCOPYQ: none */
+    v->tfam = -1;
+    for (uint32_t i = 0; i < nq && v->tfam < 0 && !getenv("PITHOS_VK_NOCOPYQ"); i++)
+        if ((qf[i].queueFlags & QUEUE_TRANSFER) && !(qf[i].queueFlags & (QUEUE_GRAPHICS | QUEUE_COMPUTE)) && qf[i].queueCount)
+            v->tfam = (int)i;
     /* PITHOS_VK_MAXBUF=MB: a lower buffer size limit, to test the splitting of large matrices */
     const double lim = getenv("PITHOS_VK_MAXBUF") ? atof(getenv("PITHOS_VK_MAXBUF")) * 1048576.0 : 0;
     if (lim >= 1048576.0 && lim < v->props.limits.maxStorageBufferRange) v->props.limits.maxStorageBufferRange = (uint32_t)lim;
@@ -1144,8 +1179,9 @@ Vulkan *vk_create(const Model *m, int device, char *info, int infolen) {
         return NULL;
     }
     const float prio = 1.f;
-    VkDeviceQueueCreateInfo qi = {ST_DEVICE_QUEUE_CREATE_INFO, NULL, 0, v->family, 1, &prio};
-    VkDeviceCreateInfo di = {ST_DEVICE_CREATE_INFO, NULL, 0, 1, &qi, 0, NULL, 0, NULL, NULL};
+    VkDeviceQueueCreateInfo qi[2] = {{ST_DEVICE_QUEUE_CREATE_INFO, NULL, 0, v->family, 1, &prio},
+                                     {ST_DEVICE_QUEUE_CREATE_INFO, NULL, 0, (uint32_t)v->tfam, 1, &prio}};
+    VkDeviceCreateInfo di = {ST_DEVICE_CREATE_INFO, NULL, 0, v->tfam >= 0 ? 2u : 1u, qi, 0, NULL, 0, NULL, NULL};
     VkCommandPoolCreateInfo cpi = {ST_COMMAND_POOL_CREATE_INFO, NULL, 0, v->family};
     VkFenceCreateInfo fi = {ST_FENCE_CREATE_INFO, NULL, 0};
     const char *name = v->props.deviceName;
@@ -1156,6 +1192,7 @@ Vulkan *vk_create(const Model *m, int device, char *info, int infolen) {
         return NULL;
     }
     v->vk.GetDeviceQueue(v->dev, v->family, 0, &v->queue);
+    if (v->tfam >= 0) v->vk.GetDeviceQueue(v->dev, (uint32_t)v->tfam, 0, &v->tqueue);
     VkCommandBufferAllocateInfo cai = {ST_COMMAND_BUFFER_ALLOCATE_INFO, NULL, 0, 0, 1};
     int ok = 1;
     v->ln = &v->lanes[0];
@@ -1165,6 +1202,18 @@ Vulkan *vk_create(const Model *m, int device, char *info, int infolen) {
         cai.commandPool = ln->pool;
         ok = ok && v->vk.AllocateCommandBuffers(v->dev, &cai, &ln->cb) == VK_SUCCESS &&
              v->vk.CreateFence(v->dev, &fi, NULL, &ln->fence) == VK_SUCCESS;
+    }
+    for (int i = 0; i < 2 && ok; i++) {   /* the transfer lanes and px's semaphores */
+        Lane *ln = &v->tl[i];
+        VkCommandPoolCreateInfo tpi = {ST_COMMAND_POOL_CREATE_INFO, NULL, 0, v->tfam >= 0 ? (uint32_t)v->tfam : v->family};
+        VkSemaphoreCreateInfo si = {9 /* VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO */, NULL, 0};
+        ln->queue = v->tfam >= 0 ? v->tqueue : NULL;
+        ok = v->vk.CreateCommandPool(v->dev, &tpi, NULL, &ln->pool) == VK_SUCCESS;
+        cai.commandPool = ln->pool;
+        ok = ok && v->vk.AllocateCommandBuffers(v->dev, &cai, &ln->cb) == VK_SUCCESS &&
+             v->vk.CreateFence(v->dev, &fi, NULL, &ln->fence) == VK_SUCCESS &&
+             v->vk.CreateSemaphore(v->dev, &si, NULL, &v->sem_up[i]) == VK_SUCCESS &&
+             v->vk.CreateSemaphore(v->dev, &si, NULL, &v->sem_free[i]) == VK_SUCCESS;
     }
     ok = ok && create_pipelines(v);
     v->prof = getenv("PITHOS_VK_PROF") && v->vk.CreateQueryPool && v->props.limits.timestampPeriod > 0;
@@ -1229,6 +1278,7 @@ void vk_destroy(Vulkan *v) {
             if (v->pso[k]) v->vk.DestroyPipeline(v->dev, v->pso[k], NULL);
             if (v->pso_mv[k]) v->vk.DestroyPipeline(v->dev, v->pso_mv[k], NULL);
             if (v->pso_mvx[k]) v->vk.DestroyPipeline(v->dev, v->pso_mvx[k], NULL);
+            if (v->pso_mmg[k]) v->vk.DestroyPipeline(v->dev, v->pso_mmg[k], NULL);
         }
         for (int k = 0; k < N_TOKEN_KERNELS; k++)
             if (v->pso_tok[k]) v->vk.DestroyPipeline(v->dev, v->pso_tok[k], NULL);
@@ -1250,12 +1300,16 @@ void vk_destroy(Vulkan *v) {
             }
             fprintf(stderr, "  %-14s %7.3f ms\n", "total", tot / v->prof_passes);
         }
-        for (int i = 0; i < 2; i++) {
-            Lane *ln = &v->lanes[i];
+        for (int i = 0; i < 4; i++) {
+            Lane *ln = i < 2 ? &v->lanes[i] : &v->tl[i - 2];
             if (ln->qp) v->vk.DestroyQueryPool(v->dev, ln->qp, NULL);
             if (ln->dpool) v->vk.DestroyDescriptorPool(v->dev, ln->dpool, NULL);
             if (ln->fence) v->vk.DestroyFence(v->dev, ln->fence, NULL);
             if (ln->pool) v->vk.DestroyCommandPool(v->dev, ln->pool, NULL);   /* frees the command buffer */
+        }
+        for (int i = 0; i < 2; i++) {
+            if (v->sem_up[i]) v->vk.DestroySemaphore(v->dev, v->sem_up[i], NULL);
+            if (v->sem_free[i]) v->vk.DestroySemaphore(v->dev, v->sem_free[i], NULL);
         }
         v->vk.DestroyDevice(v->dev, NULL);
     }
@@ -1496,6 +1550,14 @@ typedef struct VDense {
     void *moe_arg;
     int cur_t0, cur_n, cur_split;   /* the rows of the running moe callback, and whether the pass is split */
     struct VExp *xp;                /* the experts in VRAM, or NULL */
+    /* prompt chunks: every routed expert on the GPU (px_layers), the CPU only routes */
+    VkRouteFn route;
+    void *route_arg;
+    struct ThreadPool *pool;
+    struct VPx *px;                 /* or NULL */
+    int px_min;                     /* chunks of fewer tokens: the CPU */
+    int px_want;                    /* hybrid_init carved its rows: xp_init leaves room for a layer */
+    size_t po_eg, po_eu, po_eq, po_eo;   /* its rows [B * K]: gate, up, Q8_K of SwiGLU, outputs */
     struct IkV *ik;                 /* Inkling 2 (ik_forward), or NULL */
     /* Qwen4 (q4_forward): hc residual streams; the output mixer; the n-gram embedding's layer,
      * row width, conv taps and spacing, previous ids kept; scratch: streams, normalized streams and
@@ -1516,6 +1578,7 @@ typedef struct VDense {
 } VDense;
 
 static void xp_free(Vulkan *v);
+static void px_free(Vulkan *v);
 static void ik_free(VDense *t);
 
 static void dense_free(Vulkan *v) {
@@ -1523,6 +1586,7 @@ static void dense_free(Vulkan *v) {
     if (!t) return;
     VBuf *bufs[] = {&t->scratch, &t->kv, &t->cs, &t->sw, &t->in, &t->lrb, &t->hrb};
     for (size_t i = 0; i < sizeof(bufs) / sizeof(bufs[0]); i++) vbuf_free(v, bufs[i]);
+    px_free(v);
     xp_free(v);
     ik_free(t);
     free(t->layers);
@@ -1688,6 +1752,8 @@ int vk_dense_init(Vulkan *v, const Model *m, int n_ctx, int n_batch, char *info,
 #define XP_PAD 32           /* each buffer's rows of a launch start at a multiple of this */
 #define XP_ROWS (XP_MAX_A + 8 * XP_PAD)   /* the rows of a launch, padding included */
 static int xp_init(Vulkan *v, const Model *m, size_t used, double *mb);
+static int px_init(Vulkan *v);
+#define PX_MIN 160          /* prompt chunks of fewer tokens: the experts on the CPU (PITHOS_VK_PX_MIN) */
 
 /* Qwen3.5 / 3.6 (qwen35moe): every layer but its routed experts on the GPU. The state buffer is
  * the CPU's conv array (only DeltaNet state there), so vk_dense_conv copies it as it is.
@@ -1821,6 +1887,29 @@ static int hybrid_init(Vulkan *v, const Model *m, int n_ctx, int n_batch, char *
         t->xo_eo = carve(&top, A * (size_t)D * 4);
         t->o_ge = carve(&top, B * (size_t)D * 4);
     }
+    {   /* prompt chunks' experts (px_layers): B * K rows, on a discrete GPU (PITHOS_VK_PX=0: never, =1: always) */
+        const char *env = getenv("PITHOS_VK_PX");
+        const size_t A = B * (size_t)m->n_expert_used, F = (size_t)m->ff_exp;
+        /* every pass reads all the experts: only for a model whose experts stay in RAM (MiniCPM5 in 16 GB,
+         * not Qwen3.6), with the two host copies of a layer */
+        double eb = 0, lb = 0;
+        for (int l = 0; l < m->n_layer; l++) {
+            const Layer *L = &m->layers[l];
+            const double e1 = (double)L->gate_exps.expert_stride + L->up_exps.expert_stride + L->down_exps.expert_stride;
+            eb += e1 * m->n_expert;
+            if (e1 * m->n_expert > lb) lb = e1 * m->n_expert;
+        }
+        SysInfo si;
+        sys_info(&si);
+        t->px_want = v->props.deviceType == 2 && !m->xc && B >= PX_MIN && F % QK_K == 0 && !(env && env[0] == '0') &&
+                     ((env && env[0] == '1') || eb + 2 * lb <= 0.75 * (double)si.total_ram);
+        if (t->px_want) {
+            t->po_eg = carve(&top, A * F * 4);
+            t->po_eu = carve(&top, A * F * 4);
+            t->po_eq = carve(&top, A * (F / QK_K) * Q8_BYTES);
+            t->po_eo = carve(&top, A * (size_t)D * 4);
+        }
+    }
     t->o_pl = carve(&top, (size_t)t->E * 4);
     t->o_logits = carve(&top, (size_t)m->n_vocab * 4);
     t->o_last = carve(&top, (size_t)(D / QK_K) * Q8_BYTES);
@@ -1852,9 +1941,10 @@ static int hybrid_init(Vulkan *v, const Model *m, int n_ctx, int n_batch, char *
     }
     const size_t used = top + kv_bytes + t->cs_bytes + len * 4;
     double xmb = 0;
-    const int nx = xp_init(v, m, used, &xmb);
-    char xs[96] = "";
-    if (nx) snprintf(xs, sizeof(xs), "; up to %d of the most used ones in VRAM (%.0f MB)", nx, xmb);
+    const int nx = xp_init(v, m, used, &xmb), px = nx && px_init(v);
+    char xs[160] = "";
+    if (nx) snprintf(xs, sizeof(xs), "; up to %d of the most used ones in VRAM (%.0f MB)%s", nx, xmb,
+                     px ? ", all of them on the GPU for prompts" : "");
     snprintf(info, (size_t)infolen, "every layer on the GPU, the routed experts on the CPU%s, %.0f MB of KV cache, "
              "%.0f MB of state, %.0f MB of activations", xs, 2.0 * t->kv_half / 1048576.0, t->cs_bytes / 1048576.0,
              top / 1048576.0);
@@ -2003,11 +2093,13 @@ static int hybrid_mixer(Vulkan *v, int l, int t0, int n, int pos0) {
                                  (uint32_t)kvd, X->gate ? (uint32_t)gs : 0};
         const uint32_t ca[16] = {(uint32_t)hd, (uint32_t)q, (uint32_t)g, (uint32_t)tmp, (uint32_t)kbase,
                                  (uint32_t)(t->kv_half + kbase), (uint32_t)kvd, (uint32_t)qd, (uint32_t)pos0,
-                                 (uint32_t)(t->nh / t->nkv), 0, 0, fbits(1.f / sqrtf((float)hd))};
+                                 (uint32_t)(t->nh / t->nkv), 0, 0, fbits(1.f / sqrtf((float)hd)), un};
         v->tag = "a.prep";
         ok = ok && tok_run(v, T_QPREP, cp, (uint32_t)(t->nh + t->nkv), un);
         v->tag = "a.attn";
-        ok = ok && tok_run(v, T_QATTN, ca, (uint32_t)t->nh, un);
+        /* prompt chunks: tiles of 16 tokens read each key once (head size 128) */
+        const int tile = n >= 16 && hd == 128 && !getenv("PITHOS_VK_NOTILE");
+        ok = ok && tok_run(v, tile ? T_QATTN_TILE : T_QATTN, ca, (uint32_t)t->nh, tile ? (un + 15) / 16 : un);
         v->tag = "a.out";
         ok = ok && quant_tmp(v, qd, t0, n) && tok_mm(v, X->wo, t->o_q2 + T * (qd / QK_K) * Q8_BYTES, out, n, D);
     }
@@ -2061,6 +2153,8 @@ static void hybrid_moe(Vulkan *v, int l, int t0, int n) {
            (float *)(t->in.map + t->in_y) + (size_t)t0 * D, (float *)(t->in.map + t->in_s) + t0);
 }
 
+static int px_layers(Vulkan *v, int n, int pos0);
+
 /* qwen35moe: the GPU stops at every layer for the CPU's experts. A pass of 32 tokens or more is
  * cut in two halves (PITHOS_VK_NOSPLIT: not), and the GPU computes a layer of one half while the
  * CPU computes the experts of the other. */
@@ -2080,10 +2174,12 @@ static int hybrid_forward(Vulkan *v, const float *x, int n, const float *rope_cs
     memcpy(t->in.map, x, sizeof(float) * (size_t)n * D);
     memcpy(t->in.map + t->in_rope, rope_cs, sizeof(float) * (size_t)n * hd);
     int ok = moe_resid(v, 0, t->layers[0].attn_norm, t->o_out, NONE_OFF, 0, n);
+    const int px = t->px && t->route && n >= t->px_min;   /* every routed expert on the GPU */
     /* the first half: a multiple of 16 tokens, so that its rows of every buffer stay bindable */
-    const int na = n >= 32 && !getenv("PITHOS_VK_NOSPLIT") ? (n / 2 + 15) & ~15 : n, nb = n - na;
+    const int na = !px && n >= 32 && !getenv("PITHOS_VK_NOSPLIT") ? (n / 2 + 15) & ~15 : n, nb = n - na;
     t->cur_split = nb > 0;   /* the GPU is busy with the other half: the CPU computes every expert */
-    if (!nb) {
+    if (px) ok = ok && px_layers(v, n, pos0);
+    else if (!nb) {
         /* the shared expert runs on lane 1 with the experts in VRAM, while the CPU computes the
          * others; without those, before the next residual add */
         for (int l = 0; l < nl && ok; l++) {
@@ -3100,7 +3196,12 @@ static int xp_init(Vulkan *v, const Model *m, size_t used, double *mb) {
     size_t weights = 0;
     for (int i = 0; i < v->nmats; i++)
         if (v->mats[i].nparts) weights += v->mats[i].gpu_row * (size_t)v->mats[i].rows;
-    const double heap = (double)device_memory(&v->vk, v->pd), have = heap - (double)weights - (double)used - 512.0 * 1048576;
+    const double heap = (double)device_memory(&v->vk, v->pd), room = heap - (double)weights - (double)used - 512.0 * 1048576;
+    /* px_init's layer of experts, unless it would take more than a quarter of the experts' room (PITHOS_VK_PX=1: anyway) */
+    const char *pxe = getenv("PITHOS_VK_PX");
+    if (t->px_want && !(pxe && pxe[0] == '1') && 4.0 * (double)p->E * (double)p->slot_bytes > room) t->px_want = 0;
+    const double px_lb = t->px_want ? (double)p->E * (double)p->slot_bytes : 0;
+    const double have = room - px_lb;
     const double budget = env ? atof(env) * 1048576.0 : have;
     int want = ok && budget > 0 ? (int)(budget / (double)p->slot_bytes) : 0;
     if (want > p->nl * p->E) want = p->nl * p->E;
@@ -3110,7 +3211,7 @@ static int xp_init(Vulkan *v, const Model *m, size_t used, double *mb) {
     p->bufs = (VBuf *)calloc(8, sizeof(VBuf));
     for (int b = 0; b * p->per_buf < want; b++) {   /* as many buffers as the driver gives */
         const int k = want - b * p->per_buf < p->per_buf ? want - b * p->per_buf : p->per_buf;
-        if (!vbuf_create(v, &p->bufs[b], (VkDeviceSize)k * p->slot_bytes, HOST_NONE)) break;
+        if (!vbuf_create_ex(v, &p->bufs[b], (VkDeviceSize)k * p->slot_bytes, HOST_NONE, 1)) break;   /* px copies from them */
         p->n_slots += k;
     }
     ok = p->n_slots > 0 && vbuf_create(v, &p->stage, (VkDeviceSize)XP_STAGE * p->slot_bytes, HOST_UPLOAD) &&
@@ -3150,6 +3251,276 @@ int vk_moe_ready(const Vulkan *v, int n) {
 void vk_note_usage(Vulkan *v, int layer, int expert) {
     VExp *p = xp_of(v);
     if (p && layer < p->nl && p->tm[layer * 3].rows) p->score[(size_t)layer * p->E + expert] += 1.f;
+}
+
+/* ------------------------------------------------------------------ prompt chunks' experts
+ *
+ * A prompt chunk's routed experts are too many for the CPU (MiniCPM5: 16 per token): px_layers
+ * runs all of them on the GPU, layer by layer. The layer's experts go into lb, expert e in slot
+ * e (the slot layout of VExp): those in VRAM copied from their slots, the others from hs, where
+ * the pool's threads pack them (pack_rows) while the GPU runs the layer before. After the router
+ * the CPU chooses each token's experts (route); their rows are grouped by expert, gate and up
+ * read the tokens' Q8_K rows through a map, and the batch kernels (MM_GROUPED) take tiles of up
+ * to 64 rows of one expert each; SwiGLU, down, and the weighted sum per token into o_ge, as
+ * vk_moe_begin. hs is double: the layer packed is never the one being uploaded. */
+
+typedef struct VPx {
+    VBuf lb[2];                     /* one layer's experts in two halves: expert e in half e / Eh, slot e % Eh */
+    VBuf hs[2];                     /* host copies of the experts not in VRAM of two layers, slot e = expert e */
+    VBuf tab;                       /* each half's tiles (offset of the expert in its half, first row, rows, 0), then the map */
+    int Eh;                         /* experts per half */
+    int hs_layer[2];                /* the layer each hs holds, or -1 */
+    int max_tiles;
+    size_t map_off;                 /* the row -> token map in tab */
+    int *sel;                       /* [B][K] the route's experts */
+    float *w;                       /* [B][K] and their weights */
+    int nt[2], ts[2], r0[2], r1[2]; /* this layer's tiles of each half (count, first) and its rows */
+    int free_armed[2];              /* sem_free[h] signaled and not waited for yet */
+} VPx;
+
+static void px_free(Vulkan *v) {
+    VPx *x = v->dense ? v->dense->px : NULL;
+    if (!x) return;
+    for (int h = 0; h < 2; h++) {
+        vbuf_free(v, &x->lb[h]);
+        vbuf_free(v, &x->hs[h]);
+    }
+    vbuf_free(v, &x->tab);
+    free(x->sel);
+    free(x->w);
+    free(x);
+    v->dense->px = NULL;
+}
+
+/* after xp_init: the layer buffer (xp_init left room for it), the host copies and the tables */
+static int px_init(Vulkan *v) {
+    VDense *t = v->dense;
+    VExp *p = t->xp;
+    const Model *m = t->m;
+    if (!t->px_want || !p || !v->sem_up[0]) return 0;
+    int seen = 0;   /* dense layers before the first MoE layer only (MiniCPM5's) */
+    for (int l = 0; l < m->n_layer; l++) {
+        if (!m->layers[l].is_moe) {
+            if (seen) return 0;
+            continue;
+        }
+        seen = 1;
+        for (int k = 0; k < 3; k++)
+            if (!p->tm[l * 3 + k].rows || p->tm[l * 3 + k].kernel >= N_KERNELS) return 0;
+    }
+    const int Eh = (p->E + 1) / 2;
+    const size_t half = (size_t)Eh * p->slot_bytes, all = (size_t)p->E * p->slot_bytes;
+    const size_t A = (size_t)t->B * (size_t)m->n_expert_used;
+    if (half > v->props.limits.maxStorageBufferRange) return 0;
+    VPx *x = (VPx *)calloc(1, sizeof(VPx));
+    t->px = x;
+    const char *env = getenv("PITHOS_VK_PX_MIN");
+    t->px_min = env && atoi(env) > 0 ? atoi(env) : PX_MIN;
+    x->Eh = Eh;
+    x->max_tiles = (int)(A / 64) + p->E + 16;
+    x->map_off = ((size_t)x->max_tiles * 16 + 255) & ~(size_t)255;
+    x->hs_layer[0] = x->hs_layer[1] = -1;
+    x->sel = (int *)malloc(sizeof(int) * A);
+    x->w = (float *)malloc(sizeof(float) * A);
+    int ok = x->sel && x->w && vbuf_create(v, &x->tab, x->map_off + A * 4, HOST_UPLOAD);
+    for (int h = 0; h < 2 && ok; h++)
+        ok = vbuf_create_ex(v, &x->lb[h], half, HOST_NONE, 1) && vbuf_create_ex(v, &x->hs[h], all, HOST_UPLOAD, 1);
+    if (!ok) px_free(v);
+    return ok;
+}
+
+typedef struct { const VDense *t; uint8_t *dst; int layer; } PxPack;
+
+static void px_pack_task(void *arg, int e, int tid) {
+    (void)tid;
+    const PxPack *a = (const PxPack *)arg;
+    const VExp *p = a->t->xp;
+    const int l = a->layer;
+    if (p->slot_of[(size_t)l * p->E + e] >= 0) return;   /* in VRAM: copied from its slot */
+    const Layer *L = &a->t->m->layers[l];
+    const Mat *ws[3] = {&L->gate_exps, &L->up_exps, &L->down_exps};
+    for (int k = 0; k < 3; k++) {
+        VMat x = p->tm[l * 3 + k];
+        x.host = ws[k]->data + (size_t)e * ws[k]->expert_stride;
+        pack_rows(&x, 0, x.rows, a->dst + (size_t)e * p->slot_bytes + p->toff[l * 3 + k]);
+    }
+}
+
+/* the experts of layer l not in VRAM into hs[l & 1], unless they are there already */
+static void px_pack(Vulkan *v, int l) {
+    VDense *t = v->dense;
+    VPx *x = t->px;
+    if (x->hs_layer[l & 1] == l) return;
+    PxPack a = {t, x->hs[l & 1].map, l};
+    if (t->pool) pool_run(t->pool, px_pack_task, &a, t->E);
+    else for (int e = 0; e < t->E; e++) px_pack_task(&a, e, 0);
+    x->hs_layer[l & 1] = l;
+}
+
+/* half h of layer l's experts into lb[h], on the transfer lane h: those not in VRAM from hs, the
+ * others from their slots. It waits until the GPU has read the layer before from lb[h]
+ * (sem_free) and signals sem_up for the experts of this half. */
+static int px_upload(Vulkan *v, int l, int h) {
+    VDense *t = v->dense;
+    VPx *x = t->px;
+    const VExp *p = t->xp;
+    const int E = t->E, e0 = h * x->Eh, e1 = e0 + x->Eh < E ? e0 + x->Eh : E;
+    const int nbufs = (p->n_slots + p->per_buf - 1) / p->per_buf;
+    Lane *was = v->ln;
+    v->ln = &v->tl[h];
+    VkCommandBuffer cb = cmd(v);
+    VkBufferCopy *r = (VkBufferCopy *)malloc(sizeof(VkBufferCopy) * (size_t)x->Eh);
+    int nr = 0;
+    for (int e = e0; e < e1; e++) {   /* from the host: runs of experts not in VRAM */
+        if (p->slot_of[(size_t)l * E + e] >= 0) continue;
+        const VkDeviceSize o = (VkDeviceSize)e * p->slot_bytes, d = (VkDeviceSize)(e - e0) * p->slot_bytes;
+        if (nr && r[nr - 1].srcOffset + r[nr - 1].size == o) r[nr - 1].size += p->slot_bytes;
+        else {
+            VkBufferCopy c = {o, d, p->slot_bytes};
+            r[nr++] = c;
+        }
+    }
+    if (nr) v->vk.CmdCopyBuffer(cb, x->hs[l & 1].buf, x->lb[h].buf, (uint32_t)nr, r);
+    for (int b = 0; b < nbufs; b++) {   /* from their slots */
+        nr = 0;
+        for (int e = e0; e < e1; e++) {
+            const int s = p->slot_of[(size_t)l * E + e];
+            if (s < 0 || s / p->per_buf != b) continue;
+            VkBufferCopy c = {(VkDeviceSize)(s % p->per_buf) * p->slot_bytes, (VkDeviceSize)(e - e0) * p->slot_bytes, p->slot_bytes};
+            r[nr++] = c;
+        }
+        if (nr) v->vk.CmdCopyBuffer(cb, p->bufs[b].buf, x->lb[h].buf, (uint32_t)nr, r);
+    }
+    free(r);
+    v->ln->wsem = x->free_armed[h] ? v->sem_free[h] : 0;
+    v->ln->ssem = v->sem_up[h];
+    x->free_armed[h] = 0;
+    const int ok = kick(v);
+    v->ln = was;
+    return ok;
+}
+
+/* matrix x of the experts in lb[h] over that half's tiles: rows of the input at in, xrow bytes
+ * apart (through the map unless xmap is NONE_OFF), into rows orow floats apart at o */
+static int mmg(Vulkan *v, const VMat *x, int h, Bind o, Bind in, int orow, uint32_t xrow, int map, uint32_t woff) {
+    const VPx *px = v->dense->px;
+    const VkDeviceSize to = (VkDeviceSize)px->ts[h] * 16;
+    const uint32_t xmap = map ? (uint32_t)(px->map_off - to) : NONE_OFF;
+    const uint32_t c[8] = {(uint32_t)x->rows, (uint32_t)(x->K / QK_K), 0, (uint32_t)x->gpu_row, xrow, (uint32_t)orow, xmap, woff};
+    const Bind none = {NULL, 0}, w = {&px->lb[h], 0}, tab = {&px->tab, to};
+    return dispatch(v, v->pso_mmg[x->kernel], c, 8, o, in, none, w, tab, (uint32_t)(x->rows + 63) / 64, (uint32_t)px->nt[h], 1);
+}
+
+/* after the router of MoE layer l (h and the logits in hrb): each token's experts (route), their
+ * rows grouped by expert, the map, the table of the sum and each half's tiles */
+static void px_route(Vulkan *v, int l, int n) {
+    VDense *t = v->dense;
+    VPx *x = t->px;
+    const VExp *p = t->xp;
+    const int D = t->D, E = t->E, K = t->m->n_expert_used, A = n * K;
+    const float *lg = (const float *)(t->hrb.map + t->hb_rl);
+    memset(t->in.map + t->in_y, 0, sizeof(float) * (size_t)n * D);   /* the CPU adds nothing */
+    t->route(t->route_arg, l, lg, n, x->sel, x->w, (float *)(t->in.map + t->in_s));
+    int cnt[MAX_EXPERT] = {0}, off[MAX_EXPERT + 1], fill[MAX_EXPERT];
+    for (int i = 0; i < A; i++) cnt[x->sel[i]]++;
+    off[0] = 0;
+    for (int e = 0; e < E; e++) off[e + 1] = off[e] + cnt[e];
+    memcpy(fill, off, sizeof(int) * (size_t)E);
+    uint32_t *tiles = (uint32_t *)x->tab.map, *map = (uint32_t *)(x->tab.map + x->map_off);
+    uint32_t *ct = (uint32_t *)(t->in.map + t->in_c);   /* the sum: [token][K] (row, weight) */
+    for (int i = 0; i < A; i++) {
+        const int r = fill[x->sel[i]]++;
+        map[r] = (uint32_t)(i / K);
+        ct[2 * i] = (uint32_t)r;
+        memcpy(&ct[2 * i + 1], &x->w[i], 4);
+    }
+    int nt = 0;
+    for (int h = 0; h < 2; h++) {
+        const int e0 = h * x->Eh, e1 = e0 + x->Eh < E ? e0 + x->Eh : E;
+        nt = (nt + 15) & ~15;   /* each half's tiles at a bindable offset (256 bytes) */
+        x->ts[h] = nt;
+        x->r0[h] = off[e0];
+        x->r1[h] = off[e1];
+        for (int e = e0; e < e1; e++)
+            for (int j = 0; j < cnt[e]; j += 64, nt++) {
+                tiles[4 * nt] = (uint32_t)((size_t)(e - e0) * p->slot_bytes);
+                tiles[4 * nt + 1] = (uint32_t)(off[e] + j);
+                tiles[4 * nt + 2] = (uint32_t)(cnt[e] - j < 64 ? cnt[e] - j : 64);
+                tiles[4 * nt + 3] = 0;
+            }
+        x->nt[h] = nt - x->ts[h];
+    }
+}
+
+/* record half h of layer l's experts: gate and up, SwiGLU, down, into their rows */
+static int px_half(Vulkan *v, int l, int h) {
+    VDense *t = v->dense;
+    VPx *x = t->px;
+    const VExp *p = t->xp;
+    if (!x->nt[h]) return 1;
+    const int D = t->D, F = p->tm[l * 3].rows;
+    const size_t r0 = (size_t)x->r0[h], nbf = (size_t)(F / QK_K) * Q8_BYTES;
+    const uint32_t nbq = (uint32_t)(D / QK_K) * Q8_BYTES;
+    const Bind hq = {&t->scratch, t->o_hq}, eq = {&t->scratch, t->po_eq};
+    const Bind og = {&t->scratch, t->po_eg}, ou = {&t->scratch, t->po_eu}, oe = {&t->scratch, t->po_eo};
+    v->tag = "px.mm";
+    int ok = mmg(v, &p->tm[l * 3], h, og, hq, F, nbq, 1, (uint32_t)p->toff[l * 3]) &&
+             mmg(v, &p->tm[l * 3 + 1], h, ou, hq, F, nbq, 1, (uint32_t)p->toff[l * 3 + 1]);
+    compute_barrier(v);
+    const uint32_t cs[16] = {(uint32_t)(t->po_eg + r0 * F * 4), (uint32_t)(t->po_eu + r0 * F * 4),
+                             (uint32_t)(t->po_eq + r0 * nbf), (uint32_t)F};
+    ok = ok && tok_run(v, T_SILU, cs, (uint32_t)(F / QK_K), (uint32_t)(x->r1[h] - x->r0[h])) &&
+         mmg(v, &p->tm[l * 3 + 2], h, oe, eq, D, (uint32_t)nbf, 0, (uint32_t)p->toff[l * 3 + 2]);
+    compute_barrier(v);
+    return ok;
+}
+
+/* hybrid_forward's layers for a prompt chunk with px. The dense layers first (MiniCPM5's) as
+ * without; then each MoE layer: the route, lane 1 runs the shared expert and the first half of
+ * the experts, lane 0 the second half, the sum and the next layer's mixer; meanwhile the CPU
+ * packs the next layer's experts and the transfer lanes upload each half as soon as the GPU
+ * has read the same half of this layer. */
+static int px_layers(Vulkan *v, int n, int pos0) {
+    VDense *t = v->dense;
+    VPx *x = t->px;
+    const Model *m = t->m;
+    const int nl = m->n_layer, D = t->D, K = m->n_expert_used;
+    int l0 = 0, ok = 1;
+    while (l0 < nl && !m->layers[l0].is_moe) l0++;
+    for (int l = 0; l < l0 && ok; l++) {
+        ok = hybrid_mixer(v, l, 0, n, pos0) && submit(v);
+        if (ok) hybrid_moe(v, l, 0, n);
+        ok = ok && hybrid_shared(v, l, 0, n);
+    }
+    if (l0 == nl) return ok;
+    px_pack(v, l0);
+    ok = ok && px_upload(v, l0, 0) && px_upload(v, l0, 1) && hybrid_mixer(v, l0, 0, n, pos0) && submit(v);
+    for (int l = l0; l < nl && ok; l++) {
+        const int next = l + 1 < nl;
+        px_route(v, l, n);
+        v->ln = &v->lanes[1];
+        ok = hybrid_shared(v, l, 0, n) && px_half(v, l, 0);
+        v->ln->wsem = v->sem_up[0];
+        v->ln->ssem = next ? v->sem_free[0] : 0;
+        ok = kick(v) && ok;
+        v->ln = &v->lanes[0];
+        x->free_armed[0] = next;
+        ok = ok && px_half(v, l, 1);
+        const uint32_t cc[16] = {(uint32_t)D, (uint32_t)t->po_eo, (uint32_t)t->o_ge, (uint32_t)K, (uint32_t)t->in_c};
+        ok = ok && tok_run(v, T_COMBINE, cc, (uint32_t)(D / 256), (uint32_t)n);
+        t->ge_on = 1;
+        if (next) ok = ok && hybrid_mixer(v, l + 1, 0, n, pos0);
+        v->ln->wsem = v->sem_up[1];
+        v->ln->ssem = next ? v->sem_free[1] : 0;
+        ok = kick(v) && ok;
+        x->free_armed[1] = next;
+        if (next && ok) {
+            px_pack(v, l + 1);
+            ok = px_upload(v, l + 1, 0) && px_upload(v, l + 1, 1);
+        }
+        ok = wait_gpu(v) && ok;
+    }
+    return ok;
 }
 
 /* matrix x of the experts in buffer w for n assignments: their matrices and input rows in the
@@ -3338,6 +3709,7 @@ void vk_rebalance(Vulkan *v, int max_uploads) {
              (VkDeviceSize)u * p->slot_bytes, p->slot_bytes);
         p->owner[slot] = best;
         p->slot_of[best] = slot;
+        if (v->dense->px) v->dense->px->hs_layer[0] = v->dense->px->hs_layer[1] = -1;   /* packed for other slots */
     }
     if (v->ln->recording) barrier(v, PS_TRANSFER, AC_TRANSFER_WRITE, PS_COMPUTE, AC_SHADER_READ);
 }
@@ -3346,6 +3718,14 @@ void vk_dense_set_moe(Vulkan *v, VkMoeFn fn, void *arg) {
     if (v && v->dense) {
         v->dense->moe = fn;
         v->dense->moe_arg = arg;
+    }
+}
+
+void vk_dense_set_route(Vulkan *v, VkRouteFn fn, void *arg, struct ThreadPool *pool) {
+    if (v && v->dense) {
+        v->dense->route = fn;
+        v->dense->route_arg = arg;
+        v->dense->pool = pool;
     }
 }
 
