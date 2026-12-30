@@ -225,6 +225,15 @@ Vectors for search (`--embed`, `/v1/embeddings`), the same as Liquid's with the 
   LFM2.5-Encoder models: refused for now.
 
 ## Done
+- v0.9.7.1: MiniCPM5-15B-A2.5B (`minicpm5_moe`, experimental): attention with an elementwise output
+  gate, a dense first layer, 160 experts top-16 with a sigmoid router and a shared expert; its
+  tokenizer, chat template and XML tool calls; CPU and Vulkan. On Vulkan a prompt chunk of 160 tokens
+  or more runs all its routed experts on the GPU (the CPU only routes them; the experts not in VRAM go
+  up from RAM on a transfer queue while the GPU computes; batch kernels grouped by expert), when the
+  model's experts stay in RAM; prompt chunks also get a tiled causal attention. Same perplexity and
+  greedy answers as llama.cpp b12977; prompt 145 tok/s against llama.cpp's 119.7, generation 34 tok/s.
+  Every other model gives the same answers as in v0.9.7. Next: int8 dot product kernels for the
+  Vulkan prompt matmuls (every model).
 - v0.9.7: Qwen4 GGUFs whose n-gram projections (`ple_key`, `ple_value`) are quantized, as Q6_K in
   AtomicChat's Uncensored files: the gathered rows are multiplied as int8 blocks, BF16 ones as before;
   `build.sh --download-model=qwen4-35b-uncensored`, and the small dense LFM2.5 models
