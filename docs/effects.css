@@ -1,8 +1,0 @@
-/* Subtle motion in the architecture diagram: a few passes, then it rests. */
-.engine-core{position:relative}
-.engine-core:after{content:'';position:absolute;left:0;right:0;top:0;height:1px;background:linear-gradient(90deg,transparent,#edf6ff,transparent);opacity:.45;pointer-events:none;animation:inference-scan 6s linear 3}
-.flow-connector .icon{animation:inference-pulse 3s ease-in-out 6}
-.flow-connector:last-of-type .icon{animation-delay:1.5s}
-@keyframes inference-scan{0%{top:0;opacity:0}15%{opacity:.45}85%{opacity:.45}100%{top:100%;opacity:0}}
-@keyframes inference-pulse{0%,100%{opacity:.35}50%{opacity:1}}
-@media(prefers-reduced-motion:reduce){.engine-core:after,.flow-connector .icon{animation:none}.engine-core:after{display:none}}

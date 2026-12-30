@@ -4,17 +4,12 @@ The English landing page is published automatically by GitHub Pages from
 `main` / `docs`. This is a static site: no Node.js build or server is required.
 `.nojekyll` makes Pages serve the HTML, CSS, JavaScript, fonts, and images directly.
 
-- `index.html`: content and metadata.
-- `styles.css`: shared responsive layout.
-- `theme-hack.css`: terminal-inspired colors taken from the Pithos banner.
-- `engine.css`: ice-white typography, architecture diagram, and technical tables.
-- `simple.css`: restrained presentation, responsive typography, and flat surfaces.
-- `models.css`: the model picker at the top (its data, as in `../models.tsv`, is in `app.js`).
-- `effects.css`: a few pulses in the architecture diagram, then it rests (none with reduced motion).
-- `top.css`: the compact hero at the top of the page, loaded last.
-- `speech.css`: the speech server section (LFM3-Audio endpoints and the Home Assistant example).
-- `mascot.js`: Pandora presents the hero figures once (a click replays it); with reduced motion or without JavaScript the figures are simply shown.
-- `app.js`: model picker (it drives the guide and every command on the page), installation guide, CPU/GPU diagram, tabs, clipboard, and local progress storage.
+- `index.html`: the landing page: the supported models first (a card each: lab, speed on the reference
+  laptop, size, RAM, download command), then getting started, the interfaces, the engine and the FAQ.
+  When a model is added, add its card (data as in `../models.tsv` and the README's benchmarks).
+- `site.css`: its look, the terminal style of the project's cards: black with a faint grid, IBM Plex
+  Mono, Space Grotesk headings, the Pandora mark as a CSS mask; no JavaScript.
+- `styles.css`, `theme-hack.css`, `engine.css`, `simple.css`: the Xbox page's stylesheets.
 - `assets/`: original project graphics and self-hosted fonts with license files.
 - `xbox.html`, `xbox.css`, `xbox.js`: the Pithos.X Server story page (linked as "Xbox" in the top navigation): the console as a server and as a voice assistant (Talk mode), with the voice pipeline lighting its stages in turn (still with reduced motion); it reuses the shared stylesheets and the screenshots `xbox-talk.png`, `xbox-tv.png` and `xbox-pandora-dark.png` from this folder.
 
