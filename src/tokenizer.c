@@ -24,7 +24,7 @@ struct Tokenizer {
     int *special; int n_special;            /* control/user tokens, longest first */
     int bos, eos;
     int qwen;                               /* tokenizer.ggml.pre "qwen35" or "qwen4": its regex */
-    int all_merges;                         /* "qwen35": merges always applied (no ignore_merges) */
+    int all_merges;                         /* "qwen35", "minicpm5": merges always applied (no ignore_merges) */
     int o200k;                              /* "inkling2": the GPT-4o regex (words split by case) */
 };
 
@@ -244,6 +244,7 @@ Tokenizer *tok_load(const GGUF *g, char *err, int errlen) {
     const char *pre = gguf_get_str(g, "tokenizer.ggml.pre", &pl);
     t->all_merges = pre && pl == 6 && !memcmp(pre, "qwen35", 6);
     t->qwen = t->all_merges || (pre && pl == 5 && !memcmp(pre, "qwen4", 5));
+    if (pre && pl == 8 && !memcmp(pre, "minicpm5", 8)) t->all_merges = 1;   /* the llama3 regex, no ignore_merges */
     t->o200k = pre && pl == 8 && !memcmp(pre, "inkling2", 8);
     return t;
 }

@@ -836,7 +836,10 @@ static int chat_turn(Engine *e, const char *user, int first) {
     Str p = { 0 };
     const int fam = chat_family(e->m);
     if (first) {
-        if (!CHAT_IS_QWEN(fam)) str_add(&p, "<|startoftext|>", -1);   /* Qwen's template has no BOS */
+        if (fam == CHAT_MINICPM) {   /* its template opens with the BOS token */
+            const int bos = tok_bos(e->tk);
+            if (!feed(e, &bos, 1)) return 0;
+        } else if (!CHAT_IS_QWEN(fam)) str_add(&p, "<|startoftext|>", -1);   /* Qwen's template has no BOS */
         if (fam == CHAT_QWEN4) {   /* Qwen4's template opens with the reasoning effort */
             str_add(&p, "<|im_start|>system\nReasoning effort is set to ", -1);
             str_add(&p, e->a->think_budget == THINK_OFF ? "off" : "high", -1);
@@ -882,7 +885,7 @@ static int chat_turn(Engine *e, const char *user, int first) {
     int npr = e->n_prompt - np0;
     print_stats(e, tp, npr, e->t_gen - tg0, e->n_gen - ng0);
     int ok = 1;
-    if (e->a->keep_think) {
+    if (e->a->keep_think || fam == CHAT_MINICPM) {   /* MiniCPM5's template keeps the reasoning of past turns */
         /* KV already holds the turn verbatim: just close it */
         int close[2] = { e->tok_im_end, -1 };
         int nl;
@@ -1135,6 +1138,14 @@ static int real_main(int argc, char **argv) {
         if (!(a.sp_set & SP_MIN_P)) a.sp.min_p = 0.0f;
         if (!(a.sp_set & SP_REPEAT)) a.sp.repeat_penalty = 1.0f;
         if (!(a.sp_set & SP_PRESENCE)) a.sp.presence_penalty = 1.5f;
+    }
+    if (chat_family(&m) == CHAT_MINICPM) {
+        /* MiniCPM5's model card, thinking mode */
+        if (!(a.sp_set & SP_TEMP)) a.sp.temp = 1.0f;
+        if (!(a.sp_set & SP_TOP_K)) a.sp.top_k = 0;
+        if (!(a.sp_set & SP_TOP_P)) a.sp.top_p = 0.95f;
+        if (!(a.sp_set & SP_MIN_P)) a.sp.min_p = 0.0f;
+        if (!(a.sp_set & SP_REPEAT)) a.sp.repeat_penalty = 1.0f;
     }
     if (chat_family(&m) == CHAT_INKLING) {
         /* Inkling 2's model card: temperature 1.0 and no truncation */
@@ -1462,7 +1473,7 @@ static int real_main(int argc, char **argv) {
         sc.api_key = a.api_key;
         sc.n_predict = a.n_predict;
         sc.sp = a.sp;
-        sc.sp_auto = CHAT_IS_QWEN(chat_family(&m)) && !(a.sp_set & (SP_TEMP | SP_TOP_P));
+        sc.sp_auto = (CHAT_IS_QWEN(chat_family(&m)) || chat_family(&m) == CHAT_MINICPM) && !(a.sp_set & (SP_TEMP | SP_TOP_P));
         sc.info = info;
         sc.verbose = a.verbose || a.stats;
         sc.open_browser = a.open_browser;

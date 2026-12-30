@@ -1464,6 +1464,7 @@ typedef struct {
     uint32_t ssm_conv, ssm_a, ssm_dt, ssm_norm, state;
     uint32_t router;                /* the router [n_expert][dim], then the shared expert's gate input, in sw */
     const VMat *ssm_qkv, *ssm_z, *ssm_alpha, *ssm_beta, *ssm_out, *sh_gate, *sh_up, *sh_down;
+    int fs;                         /* the rows of sh_gate (MiniCPM5's dense first layers run there too) */
     /* Qwen4: the hyper-connection gammas (sw) and mixers, the n-gram embedding's projections,
      * norms and conv taps (its layer only) */
     uint32_t hc_an, hc_fn, ple_nk, ple_nq, ple_nc, ple_cw;
@@ -1557,7 +1558,7 @@ int vk_dense_init(Vulkan *v, const Model *m, int n_ctx, int n_batch, char *info,
     info[0] = 0;
     if (!v || v->broken) return 0;
     if (m->hc) return q4_init(v, m, n_ctx, n_batch, info, infolen);
-    if (m->n_delta) return hybrid_init(v, m, n_ctx, n_batch, info, infolen);
+    if (m->n_delta || m->q_gate == 2) return hybrid_init(v, m, n_ctx, n_batch, info, infolen);
     if (m->ik) return ik_init(v, m, n_ctx, n_batch, info, infolen);
     const int D = m->dim, hd = m->head_dim;
     int F = 0, ok = D % QK_K == 0 && hd % 2 == 0 && hd <= 512 && 256 % (hd / 2) == 0 && m->l_cache >= 2;
@@ -1689,16 +1690,19 @@ int vk_dense_init(Vulkan *v, const Model *m, int n_ctx, int n_batch, char *info,
 static int xp_init(Vulkan *v, const Model *m, size_t used, double *mb);
 
 /* Qwen3.5 / 3.6 (qwen35moe): every layer but its routed experts on the GPU. The state buffer is
- * the CPU's conv array (only DeltaNet state there), so vk_dense_conv copies it as it is. */
+ * the CPU's conv array (only DeltaNet state there), so vk_dense_conv copies it as it is.
+ * MiniCPM5 (q_gate 2) the same with attention layers only, the gates from their own matrix, no
+ * q / k norms; its dense first layers run as a shared expert with no routed ones. */
 static int hybrid_init(Vulkan *v, const Model *m, int n_ctx, int n_batch, char *info, int infolen) {
-    const int D = m->dim, hd = m->head_dim, d = m->ssm_d;
+    const int D = m->dim, hd = m->head_dim, d = m->ssm_d, mc = m->q_gate == 2;
     const VMat *output = find_mat(v, m->output.data);
-    int ok = D % QK_K == 0 && d == 128 && hd % 2 == 0 && hd <= 512 && m->n_rot <= hd && m->q_gate && m->ssm_conv_k >= 2 &&
-             m->ssm_conv_k <= 8 && m->ff_shexp % QK_K == 0 && (m->n_head * hd) % QK_K == 0 && output && output->nparts &&
+    int ok = D % QK_K == 0 && (mc ? !m->n_delta : d == 128 && m->ssm_conv_k >= 2 && m->ssm_conv_k <= 8) && hd % 2 == 0 &&
+             hd <= 512 && m->n_rot <= hd && m->q_gate && m->ff_shexp % QK_K == 0 && m->ff_dense % QK_K == 0 &&
+             (m->n_head * hd) % QK_K == 0 && output && output->nparts &&
              v->props.limits.maxComputeWorkGroupInvocations >= 512 && v->props.limits.maxComputeWorkGroupSize[0] >= 512;   /* delta_rec */
     for (int l = 0; l < m->n_layer && ok; l++) {
         const Layer *L = &m->layers[l];
-        ok = L->is_moe && L->sh_up.data && L->sh_inp && L->router.type == GGML_F32 &&
+        ok = (L->is_moe ? L->sh_up.data && (L->sh_inp || mc) && L->router.type == GGML_F32 : mc && L->w_up.data) &&
              (L->is_delta || L->is_attn) && !L->post_op_norm && !L->post_ffn_norm;
     }
     if (!ok) {
@@ -1722,7 +1726,7 @@ static int hybrid_init(Vulkan *v, const Model *m, int n_ctx, int n_batch, char *
     t->qkvw = 2 * m->ssm_kh * d + t->vd;
     t->kconv = m->ssm_conv_k;
     t->n_rot = m->n_rot;
-    t->Fs = m->ff_shexp;
+    t->Fs = m->ff_shexp > m->ff_dense ? m->ff_shexp : m->ff_dense;
     t->E = m->n_expert;
     t->n_attn = m->n_attn;
     t->output = output;
@@ -1739,13 +1743,15 @@ static int hybrid_init(Vulkan *v, const Model *m, int n_ctx, int n_batch, char *
         X->attn_norm = add_vec(&sw, &len, &cap, L->attn_norm, (size_t)D);
         X->ffn_norm = add_vec(&sw, &len, &cap, L->ffn_norm, (size_t)D);
         if (L->is_attn) {
-            X->q_norm = add_vec(&sw, &len, &cap, L->q_norm, (size_t)hd);
-            X->k_norm = add_vec(&sw, &len, &cap, L->k_norm, (size_t)hd);
+            X->q_norm = L->q_norm ? add_vec(&sw, &len, &cap, L->q_norm, (size_t)hd) : NONE_OFF;
+            X->k_norm = L->k_norm ? add_vec(&sw, &len, &cap, L->k_norm, (size_t)hd) : NONE_OFF;
             X->wq = find_mat(v, L->wq.data);
             X->wk = find_mat(v, L->wk.data);
             X->wv = find_mat(v, L->wv.data);
             X->wo = find_mat(v, L->wo.data);
-            ok = X->wq && X->wk && X->wv && X->wo && L->q_norm && L->k_norm && X->wq->rows == 2 * t->qd;
+            X->gate = mc ? find_mat(v, L->attn_gate.data) : NULL;
+            ok = X->wq && X->wk && X->wv && X->wo &&
+                 (mc ? X->gate && X->gate->nparts && X->wq->rows == t->qd : L->q_norm && L->k_norm && X->wq->rows == 2 * t->qd);
         } else {
             X->ssm_conv = add_vec(&sw, &len, &cap, L->ssm_conv, (size_t)t->qkvw * (size_t)t->kconv);
             X->ssm_a = add_vec(&sw, &len, &cap, L->ssm_a, (size_t)t->vh);
@@ -1760,18 +1766,20 @@ static int hybrid_init(Vulkan *v, const Model *m, int n_ctx, int n_batch, char *
             ok = X->ssm_qkv && X->ssm_z && X->ssm_alpha && X->ssm_beta && X->ssm_out && L->ssm_conv && L->ssm_a && L->ssm_dt &&
                  L->ssm_norm;
         }
-        {   /* the router's rows and the gate input as one f32 matrix */
-            float *r = (float *)malloc(sizeof(float) * (size_t)(t->E + 1) * D);
+        if (L->is_moe) {   /* the router's rows and the gate input (MiniCPM5: none, zeros) as one f32 matrix */
+            float *r = (float *)calloc((size_t)(t->E + 1) * D, sizeof(float));
             memcpy(r, L->router.data, sizeof(float) * (size_t)t->E * D);
-            memcpy(r + (size_t)t->E * D, L->sh_inp, sizeof(float) * (size_t)D);
+            if (L->sh_inp) memcpy(r + (size_t)t->E * D, L->sh_inp, sizeof(float) * (size_t)D);
             X->router = add_vec(&sw, &len, &cap, r, (size_t)(t->E + 1) * D);
             free(r);
         }
-        X->sh_gate = find_mat(v, L->sh_gate.data);
-        X->sh_up = find_mat(v, L->sh_up.data);
-        X->sh_down = find_mat(v, L->sh_down.data);
+        const int sh = L->is_moe;   /* else MiniCPM5's dense FFN in the shared expert's place */
+        X->sh_gate = find_mat(v, sh ? L->sh_gate.data : L->w_gate.data);
+        X->sh_up = find_mat(v, sh ? L->sh_up.data : L->w_up.data);
+        X->sh_down = find_mat(v, sh ? L->sh_down.data : L->w_down.data);
+        X->fs = sh ? m->ff_shexp : m->ff_dense;
         ok = ok && X->sh_gate && X->sh_up && X->sh_down && L->attn_norm && L->ffn_norm;
-        const VMat *ms[] = {X->wq, X->wk, X->wv, X->wo, X->ssm_qkv, X->ssm_z, X->ssm_alpha, X->ssm_beta, X->ssm_out,
+        const VMat *ms[] = {X->wq, X->wk, X->wv, X->wo, X->gate, X->ssm_qkv, X->ssm_z, X->ssm_alpha, X->ssm_beta, X->ssm_out,
                             X->sh_gate, X->sh_up, X->sh_down};
         for (size_t i = 0; i < sizeof(ms) / sizeof(ms[0]) && ok; i++) ok = !ms[i] || ms[i]->nparts;
     }
@@ -1827,7 +1835,7 @@ static int hybrid_init(Vulkan *v, const Model *m, int n_ctx, int n_batch, char *
         return 0;
     }
     ok = vbuf_create(v, &t->scratch, top, HOST_NONE) && vbuf_create(v, &t->kv, kv_bytes, HOST_NONE) &&
-         vbuf_create(v, &t->cs, t->cs_bytes, HOST_NONE) && vbuf_create(v, &t->sw, len * 4, HOST_NONE) &&
+         vbuf_create(v, &t->cs, t->cs_bytes ? t->cs_bytes : 256, HOST_NONE) && vbuf_create(v, &t->sw, len * 4, HOST_NONE) &&
          vbuf_create(v, &t->in, B * (size_t)(2 * D + hd + 1) * 4 + B * (size_t)m->n_expert_used * 8 + 256, HOST_UPLOAD) &&
          vbuf_create(v, &t->lrb, (size_t)(m->n_vocab + D) * 4, HOST_READBACK) &&
          vbuf_create(v, &t->hrb, (B * (D + t->E + 1) + t->E) * 4, HOST_READBACK) && vbuf_reserve(v, &v->up, len * 4, HOST_UPLOAD);
@@ -1981,16 +1989,18 @@ static int hybrid_mixer(Vulkan *v, int l, int t0, int n, int pos0) {
     } else {
         const size_t qg = t->o_qg + T * 2 * qd * 4, kv = t->o_kv + T * 2 * kvd * 4, q = t->o_q + T * qd * 4;
         const size_t g = t->o_g + T * qd * 4, tmp = t->o_tmp + T * qd * 4;
+        /* MiniCPM5: q rows of qd floats, the gates' rows after those of the whole batch */
+        const size_t qs = t->o_qg + T * qd * 4, gs = t->o_qg + ((size_t)t->B + T) * qd * 4;
         v->tag = "a.qkv";
-        ok = ok && tok_mm(v, X->wq, hq, qg, n, 2 * qd) && tok_mm(v, X->wk, hq, kv, n, 2 * kvd) &&
-             tok_mm(v, X->wv, hq, kv + 4 * (size_t)kvd, n, 2 * kvd);
+        ok = ok && (X->gate ? tok_mm(v, X->wq, hq, qs, n, qd) && tok_mm(v, X->gate, hq, gs, n, qd) : tok_mm(v, X->wq, hq, qg, n, 2 * qd)) &&
+             tok_mm(v, X->wk, hq, kv, n, 2 * kvd) && tok_mm(v, X->wv, hq, kv + 4 * (size_t)kvd, n, 2 * kvd);
         compute_barrier(v);
         const size_t kbase = (size_t)L->attn_idx * (size_t)t->n_ctx * (size_t)kvd * 2;
         const size_t krow = kbase + (size_t)pos0 * (size_t)kvd * 2;
-        const uint32_t cp[16] = {(uint32_t)hd, (uint32_t)qg, (uint32_t)kv, (uint32_t)t->nh, X->q_norm, X->k_norm,
+        const uint32_t cp[16] = {(uint32_t)hd, (uint32_t)(X->gate ? qs : qg), (uint32_t)kv, (uint32_t)t->nh, X->q_norm, X->k_norm,
                                  (uint32_t)(t->in_rope + T * hd * 4), fbits(m->eps), (uint32_t)krow,
                                  (uint32_t)(t->kv_half + krow), (uint32_t)t->n_rot, (uint32_t)q, (uint32_t)g, (uint32_t)qd,
-                                 (uint32_t)kvd};
+                                 (uint32_t)kvd, X->gate ? (uint32_t)gs : 0};
         const uint32_t ca[16] = {(uint32_t)hd, (uint32_t)q, (uint32_t)g, (uint32_t)tmp, (uint32_t)kbase,
                                  (uint32_t)(t->kv_half + kbase), (uint32_t)kvd, (uint32_t)qd, (uint32_t)pos0,
                                  (uint32_t)(t->nh / t->nkv), 0, 0, fbits(1.f / sqrtf((float)hd))};
@@ -2008,7 +2018,7 @@ static int hybrid_mixer(Vulkan *v, int l, int t0, int n, int pos0) {
     const int pred = n == 1 && l + 1 < m->n_layer;
     const size_t h = t->o_h + T * D * 4, rl = t->o_rl + T * E1 * 4;
     const uint32_t cl[16] = {(uint32_t)D, (uint32_t)h, un, (uint32_t)rl, X->router, E1, E1, NONE_OFF};
-    ok = ok && tok_run(v, T_ROUTER, cl, (E1 + 3) / 4, (un + 7) / 8);
+    if (L->is_moe) ok = ok && tok_run(v, T_ROUTER, cl, (E1 + 3) / 4, (un + 7) / 8);   /* MiniCPM5's dense layers: none */
     if (pred) {
         const uint32_t cn[16] = {(uint32_t)D, (uint32_t)(t->o_x + T * D * 4), 1, (uint32_t)t->o_pl, t->layers[l + 1].router,
                                  (uint32_t)t->E, (uint32_t)t->E, t->layers[l + 1].ffn_norm, fbits(m->eps)};
@@ -2026,12 +2036,12 @@ static int hybrid_mixer(Vulkan *v, int l, int t0, int n, int pos0) {
 static int hybrid_shared(Vulkan *v, int l, int t0, int n) {
     VDense *t = v->dense;
     const VLayer *X = &t->layers[l];
-    const size_t T = (size_t)t0, Fs = (size_t)t->Fs;
+    const size_t T = (size_t)t0, Fs = (size_t)(X->fs ? X->fs : t->Fs);
     const size_t hq = t->o_hq + T * (t->D / QK_K) * Q8_BYTES, fg = t->o_fg + T * Fs * 4, fu = t->o_fu + T * Fs * 4;
     const size_t fq = t->o_fq + T * (Fs / QK_K) * Q8_BYTES;
     const uint32_t cs[16] = {(uint32_t)fg, (uint32_t)fu, (uint32_t)fq, (uint32_t)Fs};
     v->tag = "shared";
-    int ok = tok_mm(v, X->sh_gate, hq, fg, n, t->Fs) && tok_mm(v, X->sh_up, hq, fu, n, t->Fs);
+    int ok = tok_mm(v, X->sh_gate, hq, fg, n, (int)Fs) && tok_mm(v, X->sh_up, hq, fu, n, (int)Fs);
     compute_barrier(v);
     ok = ok && tok_run(v, T_SILU, cs, (uint32_t)(Fs / QK_K), (uint32_t)n) &&
          tok_mm(v, X->sh_down, fq, t->o_sh + T * t->D * 4, n, t->D);
@@ -3059,6 +3069,7 @@ static int xp_init(Vulkan *v, const Model *m, size_t used, double *mb) {
         const Layer *L = &m->layers[l];
         const Mat *ws[3] = {&L->gate_exps, &L->up_exps, &L->down_exps};
         size_t o = 0;
+        if (!L->is_moe) continue;   /* MiniCPM5's dense layers: no experts (tm rows 0) */
         if (t->ik) {   /* Inkling: down in NVFP4 or Q2_0, [gate | up] in NVFP4, as nibbles (the IQ quants) or
                         * converted to Q8_0; the other layers' experts stay on the CPU (tm rows 0) */
             if (!(vmat_init_nvfp4(&p->tm[l * 3], ws[0], ws[0]->data) || vmat_init_iq(&p->tm[l * 3], ws[0], ws[0]->data) ||

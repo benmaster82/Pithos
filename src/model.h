@@ -91,7 +91,8 @@ typedef struct {
     int embedding;                  /* an embedding model (attention.causal false, CLS pooling): bidir, the short
                                      * conv centred on its token, one vector per text (ctx_embed) */
     int n_rot;                      /* RoPE on the first n_rot dims of each head (head_dim: all) */
-    int q_gate;                     /* attn_q gives per head [q | gate]: output * sigmoid(gate) (Qwen3.5) */
+    int q_gate;                     /* attn_q gives per head [q | gate]: output * sigmoid(gate) (Qwen3.5);
+                                     * 2: the gate from its own matrix, attn_gate (MiniCPM5) */
     int decision;                   /* lfm3.decision.type: a d1 decision model (decide.c), 1 lfm3-d1, 2 lfm3-d1-omni (hears audio) */
     float dtemp[3];                 /* its calibration temperatures: noul, choice, score */
     int ssm_conv_k, ssm_kh, ssm_vh, ssm_d;  /* DeltaNet: conv taps, K and V heads, head size */

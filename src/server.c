@@ -69,6 +69,7 @@ typedef struct {
     int lfm3;                   /* LFM3 template: XML tool calls, <tools> block, <think></think> on past turns */
     int qwen;                   /* Qwen3.5 / 3.6 template (render_chat_qwen), XML tool calls as LFM3; Qwen4 too */
     int qwen4;                  /* Qwen4's template (render_chat_qwen4) */
+    int minicpm;                /* MiniCPM5's template (render_chat_minicpm), its own XML tool calls */
     int reasons;                /* template_reasons: 0 for LFM3-Audio and dense LFM2.5 (no think tags) */
     int selfthink;              /* dense LFM2.5: plain prompt, the model may open <think> itself */
     int omni;                   /* template_omni: LFM3-Omni */
@@ -1366,6 +1367,254 @@ static int render_chat_inkling(const Json *messages, const Json *tools, Toks *ou
     return ok;
 }
 
+/* ------------------------------------------------------------------ chat template (MiniCPM5) */
+
+static const char *param_type(const Json *tools, const char *name, int nl, const char *key, int kl);
+static void random_id(char *out, int n);
+
+static const char minicpm_tools_rules[] =
+    "\n</tools>\n\nTool usage guidelines:\n- You may call zero or more functions. If no function calls are needed, just answer "
+    "normally and do not include any <function ... </function>.\n- When calling a function, return an XML object within "
+    "<function ... </function> using:\n<function name=\"function-name\"><param name=\"param-name\">param-value</param></function>\n"
+    "- param-value may be multi-line. If it contains <, & or newline characters, wrap it in a CDATA block: "
+    "<param name=\"param-name\"><![CDATA[...multi-line value...]]></param>";
+
+/* One assistant message of MiniCPM5's template: the reasoning (reasoning_content, or the text before
+ * </think> in the content) kept, an empty block if there is none, then the tool calls as
+ * <function name="f"><param name="k">value</param></function>, strings as they are, other values
+ * as JSON, in CDATA when they hold <, & or a newline */
+static int render_assistant_minicpm(Buf *b, const Json *m, char *err, int errlen) {
+    const Json *cj = json_get(m, "content"), *th = json_get(m, "reasoning_content");
+    const char *cs = cj && cj->t == J_STR ? cj->s : "", *rs = "";
+    int cn = cj && cj->t == J_STR ? cj->len : 0, rn = 0;
+    if (th && th->t == J_STR) {
+        rs = th->s;
+        rn = th->len;
+    } else {
+        const char *end = find_in(cs, cn, "</think>");
+        if (end) {   /* content.split('</think>')[0].rstrip('\n').split('<think>')[-1].lstrip('\n') */
+            const char *r0 = cs, *re = end;
+            for (const char *p = cs; (p = find_in(p, (int)(end - p), "<think>")) != NULL; p += 7) r0 = p + 7;
+            while (re > r0 && re[-1] == '\n') re--;
+            while (r0 < re && *r0 == '\n') r0++;
+            rs = r0;
+            rn = (int)(re - r0);
+            const char *last = end;   /* content.split('</think>')[-1].lstrip('\n') */
+            for (const char *p = end + 8; (p = find_in(p, (int)(cs + cn - p), "</think>")) != NULL; p += 8) last = p;
+            cn -= (int)(last + 8 - cs);
+            cs = last + 8;
+            while (cn > 0 && *cs == '\n') { cs++; cn--; }
+        }
+    }
+    buf_add(b, "<|im_start|>assistant\n", -1);
+    if (rn) {
+        while (rn > 0 && *rs == '\n') { rs++; rn--; }
+        while (rn > 0 && rs[rn - 1] == '\n') rn--;
+        buf_add(b, "<think>\n", -1);
+        buf_add(b, rs, rn);
+        buf_add(b, "\n</think>\n\n", -1);
+        while (cn > 0 && *cs == '\n') { cs++; cn--; }
+    } else if (!find_in(cs, cn, "<think>") && !find_in(cs, cn, "</think>")) {
+        buf_add(b, "<think>\n\n</think>\n\n", -1);
+        while (cn > 0 && *cs == '\n') { cs++; cn--; }
+    }
+    buf_add(b, cs, cn);
+    const Json *calls = json_get(m, "tool_calls");
+    int ok = 1;
+    if (calls && calls->t == J_ARR)
+        for (const Json *tc = calls->child; tc && ok; tc = tc->next) {
+            const Json *fn = json_get(tc, "function");
+            if (!fn) fn = tc;
+            const char *name = json_str(json_get(fn, "name"), NULL);
+            if (!name) { snprintf(err, (size_t)errlen, "tool call without a function name"); ok = 0; break; }
+            if (tc != calls->child || cn) buf_add(b, "\n", 1);
+            buf_add(b, "<function name=\"", -1);
+            buf_add(b, name, -1);
+            buf_add(b, "\">", 2);
+            const Json *args = json_get(fn, "arguments");
+            Json *parsed = NULL;
+            if (args && args->t == J_STR) {   /* OpenAI clients send arguments as a JSON-encoded string */
+                parsed = json_parse(args->s, args->len, err, errlen);
+                if (!parsed && args->len > 0) {
+                    const char *t = args->s;
+                    while (*t == ' ') t++;
+                    if (*t) { snprintf(err, (size_t)errlen, "tool call arguments are not valid JSON"); ok = 0; break; }
+                }
+                args = parsed;
+            }
+            if (args && args->t == J_OBJ)
+                for (const Json *a = args->child; a; a = a->next) {
+                    Buf vb = { 0 };
+                    if (a->t == J_STR) buf_add(&vb, a->s, a->len);
+                    else json_write(&vb, a);
+                    const char *v = vb.s ? vb.s : "";
+                    const int cdata = memchr(v, '<', (size_t)vb.n) || memchr(v, '&', (size_t)vb.n) || memchr(v, '\n', (size_t)vb.n);
+                    buf_add(b, "<param name=\"", -1);
+                    buf_add(b, a->key, -1);
+                    buf_add(b, "\">", 2);
+                    if (cdata) buf_add(b, "<![CDATA[", -1);
+                    buf_add(b, v, vb.n);
+                    if (cdata) buf_add(b, "]]>", -1);
+                    buf_add(b, "</param>", -1);
+                    buf_free(&vb);
+                }
+            json_free(parsed);
+            buf_add(b, "</function>", -1);
+        }
+    if (ok && err) err[0] = 0;
+    buf_add(b, "<|im_end|>\n", -1);
+    return ok;
+}
+
+/* render_chat for MiniCPM5's template: BOS; the tools block after the system message (or in its
+ * place, at <tool_def_sep>) in one system turn; tool results inside user turns; contents as they are */
+static int render_chat_minicpm(const Json *messages, const Json *tools, int think, Toks *out, int **bounds, int *nbounds,
+                               Buf *text, char *err, int errlen) {
+    int nb = 0, cap = messages->n + 2, ok = 1;
+    *bounds = (int *)malloc(sizeof(int) * (size_t)cap);
+    Buf seg = { 0 }, cb = { 0 };
+    toks_push(out, tok_bos(S.tk));
+    if (text) {
+        int bl;
+        const char *bp = tok_piece(S.tk, tok_bos(S.tk), &bl);
+        buf_add(text, bp, bl);
+    }
+    const Json *first = messages->child;
+    const int has_sys = first && !strcmp(json_str(json_get(first, "role"), ""), "system");
+    if (has_sys && truthy(json_get(first, "content"))) render_content(&cb, json_get(first, "content"));
+    if (tools && tools->t == J_ARR && tools->n > 0) {
+        Buf td = { 0 };
+        buf_add(&td, "# Tools\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>", -1);
+        for (const Json *t = tools->child; t; t = t->next) {
+            buf_add(&td, "\n", 1);
+            json_write(&td, t);
+        }
+        buf_add(&td, minicpm_tools_rules, -1);
+        buf_add(&seg, "<|im_start|>system\n", -1);
+        const char *sep = has_sys ? find_in(cb.s ? cb.s : "", cb.n, "<tool_def_sep>") : NULL;
+        if (sep) {   /* every <tool_def_sep> becomes the tools block */
+            const char *p = cb.s, *e = cb.s + cb.n;
+            while ((sep = find_in(p, (int)(e - p), "<tool_def_sep>")) != NULL) {
+                buf_add(&seg, p, (int)(sep - p));
+                buf_add(&seg, td.s, td.n);
+                p = sep + 14;
+            }
+            buf_add(&seg, p, (int)(e - p));
+        } else if (has_sys) {
+            buf_add(&seg, cb.s ? cb.s : "", cb.n);
+            buf_add(&seg, "\n\n", 2);
+            buf_add(&seg, td.s, td.n);
+        } else {
+            buf_add(&seg, td.s, td.n);
+        }
+        buf_add(&seg, "<|im_end|>\n", -1);
+        buf_free(&td);
+    } else if (has_sys) {
+        buf_add(&seg, "<|im_start|>system\n", -1);
+        buf_add(&seg, cb.s ? cb.s : "", cb.n);
+        buf_add(&seg, "<|im_end|>\n", -1);
+    }
+    if (seg.n) push_segment(out, text, &seg, bounds, &nb, &cap);
+    int idx = 0;
+    const Json *prev = NULL;
+    for (const Json *m = first; m && ok; prev = m, m = m->next, idx++) {
+        const char *role = json_str(json_get(m, "role"), NULL);
+        if (!role) { snprintf(err, (size_t)errlen, "message %d has no role", idx); ok = 0; break; }
+        if (idx == 0 && has_sys) continue;   /* in the system turn above */
+        seg.n = 0;
+        cb.n = 0;
+        if (truthy(json_get(m, "content"))) render_content(&cb, json_get(m, "content"));
+        if (!strcmp(role, "assistant")) {
+            ok = render_assistant_minicpm(&seg, m, err, errlen);
+        } else if (!strcmp(role, "tool")) {
+            if (!prev || strcmp(json_str(json_get(prev, "role"), ""), "tool")) buf_add(&seg, "<|im_start|>user", -1);
+            buf_add(&seg, "\n<tool_response>\n", -1);
+            buf_add(&seg, cb.s ? cb.s : "", cb.n);
+            buf_add(&seg, "\n</tool_response>", -1);
+            if (!m->next || strcmp(json_str(json_get(m->next, "role"), ""), "tool")) buf_add(&seg, "<|im_end|>\n", -1);
+        } else {
+            buf_add(&seg, "<|im_start|>", -1);
+            buf_add(&seg, role, -1);
+            buf_add(&seg, "\n", 1);
+            buf_add(&seg, cb.s ? cb.s : "", cb.n);
+            buf_add(&seg, "<|im_end|>\n", -1);
+        }
+        if (ok && !t_first_user && !strcmp(role, "user")) t_first_user = out->n;
+        if (ok) push_segment(out, text, &seg, bounds, &nb, &cap);
+    }
+    seg.n = 0;
+    buf_add(&seg, think ? think_on_prompt(CHAT_MINICPM) : think_off_prompt(CHAT_MINICPM), -1);
+    push_segment(out, text, &seg, bounds, &nb, &cap);
+    *nbounds = nb;
+    buf_free(&seg);
+    buf_free(&cb);
+    return ok;
+}
+
+/* MiniCPM5: ' name="f"><param name="k">value</param>...' (the text between <function and
+ * </function>, the template's own tokens) -> one OpenAI tool_calls element appended to `out`.
+ * CDATA values are unwrapped; types as parse_tool_call_xml. */
+static int parse_tool_call_minicpm(const char *s, int n, const Json *tools, Buf *out, int *count) {
+    const char *e = s + n, *p = s;
+    while (p < e && isspace((unsigned char)*p)) p++;
+    if (e - p < 6 || memcmp(p, "name=\"", 6)) return 0;
+    p += 6;
+    const char *ne = memchr(p, '"', (size_t)(e - p));
+    if (!ne || ne == p || ne + 1 >= e || ne[1] != '>') return 0;
+    const char *name = p;
+    const int nl = (int)(ne - p);
+    p = ne + 2;
+    Buf args = { 0 };
+    buf_add(&args, "{", 1);
+    int nargs = 0;
+    for (;;) {
+        while (p < e && isspace((unsigned char)*p)) p++;
+        if (p == e) break;
+        if (e - p < 13 || memcmp(p, "<param name=\"", 13)) { buf_free(&args); return 0; }
+        p += 13;
+        const char *ke = memchr(p, '"', (size_t)(e - p));
+        if (!ke || ke == p || ke + 1 >= e || ke[1] != '>') { buf_free(&args); return 0; }
+        const char *key = p;
+        const int kl = (int)(ke - p);
+        p = ke + 2;
+        const char *v = p, *ve;
+        if (e - p >= 9 && !memcmp(p, "<![CDATA[", 9)) {
+            v = p + 9;
+            ve = find_in(v, (int)(e - v), "]]></param>");
+            if (!ve) { buf_free(&args); return 0; }
+            p = ve + 11;
+        } else {
+            ve = find_in(p, (int)(e - p), "</param>");
+            if (!ve) { buf_free(&args); return 0; }
+            p = ve + 8;
+        }
+        const int vl = (int)(ve - v);
+        if (nargs++) buf_add(&args, ",", 1);
+        buf_json_str(&args, key, kl);
+        buf_add(&args, ":", 1);
+        char err[8];
+        const char *ty = param_type(tools, name, nl, key, kl);
+        Json *j = vl > 0 && !(ty && !strcmp(ty, "string")) ? json_parse(v, vl, err, sizeof(err)) : NULL;
+        if (j && j->t != J_STR) json_write(&args, j);
+        else buf_json_str(&args, v, vl);
+        json_free(j);
+    }
+    buf_add(&args, "}", 1);
+    char id[32];
+    memcpy(id, "call_", 5);
+    random_id(id + 5, 24);
+    const int k = *count;
+    if (k) buf_add(out, ",", 1);
+    buf_printf(out, "{\"index\":%d,\"id\":\"%s\",\"type\":\"function\",\"function\":{\"name\":", k, id);
+    buf_json_str(out, name, nl);
+    buf_add(out, ",\"arguments\":", -1);
+    buf_json_str(out, args.s, args.n);
+    buf_add(out, "}}", 2);
+    buf_free(&args);
+    *count = k + 1;
+    return 1;
+}
+
 /* Renders the conversation into tokens; bounds[] receives the token position where each
  * message starts (the last one is the start of the generation prompt). */
 static int render_chat(const Json *messages, const Json *tools, int preserve_thinking, int think, Toks *out,
@@ -1374,6 +1623,7 @@ static int render_chat(const Json *messages, const Json *tools, int preserve_thi
     if (S.qwen4) return render_chat_qwen4(messages, tools, preserve_thinking, think, out, bounds, nbounds, text, err, errlen);
     if (S.qwen) return render_chat_qwen(messages, tools, preserve_thinking, think, out, bounds, nbounds, text, err, errlen);
     if (S.ik) return render_chat_inkling(messages, tools, out, bounds, nbounds, text, err, errlen);
+    if (S.minicpm) return render_chat_minicpm(messages, tools, think, out, bounds, nbounds, text, err, errlen);
     const Json *msg = messages->child;
     Buf sys = { 0 }, seg = { 0 };
     int nb = 0, cap = messages->n + 2;
@@ -1789,17 +2039,19 @@ int think_parse(const char *s, int *budget) {
  * inside the block avoids most of that (measured: 13 of 30 GSM8K answers reasoned, then 3).
  * LFM2.5 has no switch in its template; the plain empty block works best for it. Qwen: its template's. */
 const char *think_off_prompt(int family) {
-    return family == CHAT_INKLING ? "" : family == CHAT_QWEN ? "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+    return family == CHAT_INKLING ? "" : family == CHAT_QWEN || family == CHAT_MINICPM ? "<|im_start|>assistant\n<think>\n\n</think>\n\n"
            : family == CHAT_LFM3 ? "<|im_start|>assistant\n<think>\n</think>\n" : "<|im_start|>assistant\n<think></think>";
 }
 
 const char *think_on_prompt(int family) {
-    return family == CHAT_INKLING ? "" : family == CHAT_QWEN ? "<|im_start|>assistant\n<think>\n" : "<|im_start|>assistant\n<think>";
+    return family == CHAT_INKLING ? "" : family == CHAT_QWEN || family == CHAT_MINICPM ? "<|im_start|>assistant\n<think>\n"
+                                                                                       : "<|im_start|>assistant\n<think>";
 }
 
 int chat_family(const Model *m) {
     return !strcmp(m->arch, "qwen35moe") ? CHAT_QWEN : !strcmp(m->arch, "qwen4exp") ? CHAT_QWEN4
-           : !strcmp(m->arch, "lfm3") ? CHAT_LFM3 : !strcmp(m->arch, "inkling2_loop") ? CHAT_INKLING : CHAT_LFM2;
+           : !strcmp(m->arch, "lfm3") ? CHAT_LFM3 : !strcmp(m->arch, "inkling2_loop") ? CHAT_INKLING
+           : !strcmp(m->arch, "minicpm5_moe") ? CHAT_MINICPM : CHAT_LFM2;
 }
 
 int template_reasons(const Model *m) {
@@ -2038,18 +2290,20 @@ static int on_token(Gen *g, int tok) {
     if (g->chat && tok == S.t_tc_end && g->state == ST_TOOL) {
         int calls_before = g->calls.n;
         const char *raw = g->toolraw.s ? g->toolraw.s : "";
-        if (!(S.lfm3 || S.qwen ? parse_tool_call_xml(raw, g->toolraw.n, g->tools, &g->calls, &g->ncalls)
-                     : parse_tool_calls(raw, g->toolraw.n, &g->calls, &g->ncalls))) {
+        if (!(S.minicpm ? parse_tool_call_minicpm(raw, g->toolraw.n, g->tools, &g->calls, &g->ncalls)
+              : S.lfm3 || S.qwen ? parse_tool_call_xml(raw, g->toolraw.n, g->tools, &g->calls, &g->ncalls)
+                                 : parse_tool_calls(raw, g->toolraw.n, &g->calls, &g->ncalls))) {
             g->calls.n = calls_before;
-            buf_add(&g->content, S.lfm3 || S.qwen ? "<tool_call>" : "<|tool_call_start|>", -1); /* not parseable: keep it visible */
+            buf_add(&g->content, S.minicpm ? "<function" : S.lfm3 || S.qwen ? "<tool_call>" : "<|tool_call_start|>", -1); /* not parseable: keep it visible */
             buf_add(&g->content, raw, g->toolraw.n);
-            buf_add(&g->content, S.lfm3 || S.qwen ? "</tool_call>" : "<|tool_call_end|>", -1);
+            buf_add(&g->content, S.minicpm ? "</function>" : S.lfm3 || S.qwen ? "</tool_call>" : "<|tool_call_end|>", -1);
         }
         g->state = ST_CONTENT;
         return 0;
     }
 text:
-    if (tok_is_control(S.tk, tok)) return 0;
+    /* MiniCPM5's <param and </param> are control tokens of its vocabulary, part of the call */
+    if (tok_is_control(S.tk, tok) && !(S.minicpm && g->state == ST_TOOL)) return 0;
     int pl;
     const char *piece = tok_piece(S.tk, tok, &pl);
     if (g->state == ST_THINK) { buf_add(&g->reasoning, piece, pl); return 0; }
@@ -2154,7 +2408,7 @@ static void generate(Gen *g, float *lg, const Toks *prompt) {
     }
     if (g->state == ST_TOOL) {
         /* unterminated tool call block: show it as text */
-        if (!S.ik) buf_add(&g->content, S.lfm3 || S.qwen ? "<tool_call>" : "<|tool_call_start|>", -1);
+        if (!S.ik) buf_add(&g->content, S.minicpm ? "<function" : S.lfm3 || S.qwen ? "<tool_call>" : "<|tool_call_start|>", -1);
         buf_add(&g->content, g->toolraw.s ? g->toolraw.s : "", g->toolraw.n);
     }
     if (g->finish == FIN_STOP && g->ncalls) g->finish = FIN_TOOLS;
@@ -2466,12 +2720,19 @@ static void handle_chat(Conn *c, const Json *body) {
     int preserve = json_bool(json_get(kw, "preserve_thinking"), 0);
     g.think_budget = request_think(body);
     g.tools = json_get(body, "tools");
-    if (g.think_budget == THINK_OFF && S.cfg.sp_auto && S.qwen) {
-        /* Qwen3.6's model card without reasoning: temperature 0.7, top-p 0.8 (unless the request sets them) */
+    if (g.think_budget == THINK_OFF && S.cfg.sp_auto && (S.qwen || S.minicpm)) {
+        /* Qwen3.6's model card without reasoning: temperature 0.7, top-p 0.8 (unless the request sets them);
+         * MiniCPM5's also top-k 20 and presence penalty 1.5 */
         const Json *v = json_get(body, "temperature");
         if (!v || v->t != J_NUM) g.sp.temp = 0.7f;
         v = json_get(body, "top_p");
         if (!v || v->t != J_NUM) g.sp.top_p = 0.8f;
+        if (S.minicpm) {
+            v = json_get(body, "top_k");
+            if (!v || v->t != J_NUM) g.sp.top_k = 20;
+            v = json_get(body, "presence_penalty");
+            if (!v || v->t != J_NUM) g.sp.presence_penalty = 1.5f;
+        }
     }
     if (g.think_budget == THINK_OFF || S.selfthink) {
         g.state = ST_CONTENT;
@@ -2590,6 +2851,7 @@ static void handle_chat(Conn *c, const Json *body) {
         int ok = msg != NULL;
         if (ok && S.ik) ok = render_message_inkling(&a, msg, messages, err, sizeof(err));
         else if (ok && S.qwen4) ok = render_assistant_qwen4(&a, msg, 1, err, sizeof(err));
+        else if (ok && S.minicpm) ok = render_assistant_minicpm(&a, msg, err, sizeof(err));
         else if (ok && S.qwen) ok = render_assistant_qwen(&a, msg, preserve, err, sizeof(err));
         else if (ok && S.lfm3) ok = render_assistant_lfm3(&a, msg, preserve, err, sizeof(err));
         else if (ok) ok = render_assistant(&a, g.reasoning.s, g.reasoning.n, g.content.s, g.content.n, preserve,
@@ -3383,11 +3645,12 @@ void server_attach(const ServerConfig *cfg, Model *m, Context *ctx, Tokenizer *t
     S.lfm3 = chat_family(m) == CHAT_LFM3;
     S.qwen = CHAT_IS_QWEN(chat_family(m));
     S.qwen4 = chat_family(m) == CHAT_QWEN4;
+    S.minicpm = chat_family(m) == CHAT_MINICPM;
     S.reasons = template_reasons(m);
     S.selfthink = template_selfthink(m);
     S.omni = template_omni(m);
-    S.t_tc_start = tok_find(tk, S.lfm3 || S.qwen ? "<tool_call>" : "<|tool_call_start|>");
-    S.t_tc_end = tok_find(tk, S.lfm3 || S.qwen ? "</tool_call>" : "<|tool_call_end|>");
+    S.t_tc_start = tok_find(tk, S.minicpm ? "<function" : S.lfm3 || S.qwen ? "<tool_call>" : "<|tool_call_start|>");
+    S.t_tc_end = tok_find(tk, S.minicpm ? "</function>" : S.lfm3 || S.qwen ? "</tool_call>" : "<|tool_call_end|>");
     S.ik = chat_family(m) == CHAT_INKLING;
     S.t_ik_head = tok_find(tk, "<|message_model|>");
     S.t_ik_think = tok_find(tk, "<|content_thinking|>");

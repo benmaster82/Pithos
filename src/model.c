@@ -293,6 +293,94 @@ fail:
     return 0;
 }
 
+/* MiniCPM5 MoE (arch minicpm5_moe): every layer full attention, its output times sigmoid(attn_gate x)
+ * elementwise; the first layers a dense FFN, then 16 of 160 experts (sigmoid router with a selection
+ * bias, weights renormalized times expert_weights_scale) plus an ungated shared expert */
+static int load_minicpm5(Model *m, char *err, int errlen) {
+    GGUF *g = &m->gguf;
+#define KEY(s) "minicpm5_moe." s
+    m->n_layer = (int)gguf_get_int(g, KEY("block_count"), 0);
+    m->dim = (int)gguf_get_int(g, KEY("embedding_length"), 0);
+    m->n_head = (int)gguf_get_int(g, KEY("attention.head_count"), 0);
+    m->n_kv_head = (int)gguf_get_int(g, KEY("attention.head_count_kv"), 0);
+    m->head_dim = (int)gguf_get_int(g, KEY("attention.key_length"), 0);
+    m->n_rot = (int)gguf_get_int(g, KEY("rope.dimension_count"), m->head_dim);
+    m->ff_dense = (int)gguf_get_int(g, KEY("feed_forward_length"), 0);
+    m->ff_exp = (int)gguf_get_int(g, KEY("expert_feed_forward_length"), 0);
+    const int n_shared = (int)gguf_get_int(g, KEY("expert_shared_count"), 0);
+    const int n_dense = (int)gguf_get_int(g, KEY("leading_dense_block_count"), 0);
+    m->n_expert = (int)gguf_get_int(g, KEY("expert_count"), 0);
+    m->n_expert_used = (int)gguf_get_int(g, KEY("expert_used_count"), 0);
+    m->n_ctx_train = (int)gguf_get_int(g, KEY("context_length"), 4096);
+    m->eps = (float)gguf_get_float(g, KEY("attention.layer_norm_rms_epsilon"), 1e-6);
+    m->rope_base = m->rope_base_swa = (float)gguf_get_float(g, KEY("rope.freq_base"), 1e6);
+    m->exp_scale = (float)gguf_get_float(g, KEY("expert_weights_scale"), 1);
+    m->norm_topk = (int)gguf_get_int(g, KEY("expert_weights_norm"), 1);
+    m->gating = (int)gguf_get_int(g, KEY("expert_gating_func"), 2);
+#undef KEY
+    m->ff_shexp = m->ff_exp * n_shared;
+    m->q_gate = 2;
+    m->l_cache = 1;     /* no short conv: no state of its own */
+    m->add_bos = (int)gguf_get_int(g, "tokenizer.ggml.add_bos_token", 1);
+    if (m->n_layer <= 0 || m->dim <= 0 || m->dim % QK_K || m->n_head <= 0 || m->n_kv_head <= 0 || m->n_head % m->n_kv_head ||
+        m->head_dim <= 0 || m->head_dim > 256 || m->n_rot != m->head_dim || m->gating != 2 || m->n_expert <= 0 ||
+        m->n_expert > MAX_EXPERT || m->n_expert_used <= 0 || m->n_expert_used > 16 || m->ff_exp % QK_K ||
+        m->ff_dense % QK_K || n_shared < 0 || n_dense < 0 || n_dense > m->n_layer) {
+        snprintf(err, errlen, "minicpm5_moe: unsupported hyperparameters");
+        return 0;
+    }
+    REQ(load_mat(m, &m->embed, "token_embd.weight", 1, err, errlen));
+    m->n_vocab = m->embed.rows;
+    if (load_mat(m, &m->output, "output.weight", 0, err, errlen) < 0) return 0;
+    if (!m->output.data) m->output = m->embed;
+    REQP(m->final_norm = load_f32(m, "output_norm.weight", m->dim, 1, err, errlen));
+
+    const int qd = m->n_head * m->head_dim;
+    m->layers = (Layer *)calloc((size_t)m->n_layer, sizeof(Layer));
+    char nm[128];
+#define T(s) (snprintf(nm, sizeof(nm), "blk.%d." s, l), nm)
+    for (int l = 0; l < m->n_layer; l++) {
+        Layer *L = &m->layers[l];
+        L->is_attn = 1;
+        L->attn_idx = m->n_attn++;
+        REQP(L->attn_norm = load_f32(m, T("attn_norm.weight"), m->dim, 1, err, errlen));
+        REQP(L->ffn_norm = load_f32(m, T("ffn_norm.weight"), m->dim, 1, err, errlen));
+        REQ(load_mat(m, &L->wq, T("attn_q.weight"), 1, err, errlen));
+        REQ(load_mat(m, &L->wk, T("attn_k.weight"), 1, err, errlen));
+        REQ(load_mat(m, &L->wv, T("attn_v.weight"), 1, err, errlen));
+        REQ(load_mat(m, &L->wo, T("attn_output.weight"), 1, err, errlen));
+        REQ(load_mat(m, &L->attn_gate, T("attn_gate.weight"), 1, err, errlen));
+        if (L->wq.rows != qd || L->attn_gate.rows != qd || L->wk.rows != m->n_kv_head * m->head_dim ||
+            L->wv.rows != m->n_kv_head * m->head_dim || L->wo.cols != qd) {
+            snprintf(err, errlen, "layer %d: attention tensors of unexpected shape", l);
+            return 0;
+        }
+        if (l < n_dense) {
+            REQ(load_mat(m, &L->w_gate, T("ffn_gate.weight"), 1, err, errlen));
+            REQ(load_mat(m, &L->w_up, T("ffn_up.weight"), 1, err, errlen));
+            REQ(load_mat(m, &L->w_down, T("ffn_down.weight"), 1, err, errlen));
+            continue;
+        }
+        L->is_moe = 1;
+        REQ(load_mat(m, &L->router, T("ffn_gate_inp.weight"), 1, err, errlen));
+        if (L->router.type != GGML_F32 || L->router.rows != m->n_expert) { snprintf(err, errlen, "router must be F32"); return 0; }
+        REQP(L->exp_bias = load_f32(m, T("exp_probs_b.bias"), m->n_expert, 1, err, errlen));
+        REQ(load_mat(m, &L->gate_exps, T("ffn_gate_exps.weight"), 1, err, errlen));
+        REQ(load_mat(m, &L->up_exps, T("ffn_up_exps.weight"), 1, err, errlen));
+        REQ(load_mat(m, &L->down_exps, T("ffn_down_exps.weight"), 1, err, errlen));
+        if (m->ff_shexp) {   /* no gate of its own (sh_inp stays NULL) */
+            REQ(load_mat(m, &L->sh_gate, T("ffn_gate_shexp.weight"), 1, err, errlen));
+            REQ(load_mat(m, &L->sh_up, T("ffn_up_shexp.weight"), 1, err, errlen));
+            REQ(load_mat(m, &L->sh_down, T("ffn_down_shexp.weight"), 1, err, errlen));
+        }
+    }
+#undef T
+    m->bytes_per_token = token_bytes(m);
+    return 1;
+fail:
+    return 0;
+}
+
 /* rows [r0, r0 + n) of a matrix, as a matrix (a part of a merged projection) */
 static Mat mat_rows(const Mat *a, int r0, int n) {
     Mat r = *a;
@@ -711,8 +799,12 @@ int model_load(Model *m, const char *path, char *err, int errlen) {
         if (load_qwen4(m, err, errlen)) return 1;
         goto fail;
     }
+    if (!strcmp(m->arch, "minicpm5_moe")) {
+        if (load_minicpm5(m, err, errlen)) return 1;
+        goto fail;
+    }
     if (strcmp(m->arch, "lfm2") && strcmp(m->arch, "lfm2moe") && strcmp(m->arch, "lfm3")) {
-        snprintf(err, errlen, "unsupported architecture '%s' (need lfm2 / lfm2moe / lfm3 / qwen35moe / qwen4exp / inkling2_loop)", m->arch);
+        snprintf(err, errlen, "unsupported architecture '%s' (need lfm2 / lfm2moe / lfm3 / qwen35moe / qwen4exp / inkling2_loop / minicpm5_moe)", m->arch);
         goto fail;
     }
     char key[128];
@@ -1155,7 +1247,7 @@ Context *ctx_create(Model *m, ThreadPool *pool, int n_ctx, int n_batch) {
     c->tmp = (float *)amalloc(sizeof(float) * B * tw);
     c->out = (float *)amalloc(sizeof(float) * B * D);
     c->gate = (float *)amalloc(sizeof(float) * B * (m->q_gate ? qd : m->n_head));
-    if (m->q_gate) c->qg = (float *)amalloc(sizeof(float) * B * 2 * qd);
+    if (m->q_gate == 1) c->qg = (float *)amalloc(sizeof(float) * B * 2 * qd);
     c->rope = (float *)amalloc(sizeof(float) * 2 * B * m->head_dim);
     c->logits = (float *)amalloc(sizeof(float) * m->n_vocab);
     c->hq = (block_q8_K *)amalloc(sizeof(block_q8_K) * B * nbd);
@@ -1802,7 +1894,7 @@ static void attn_task(void *ctx, int task, int tid) {
     }
     const float sum = KS.exp_sum(s, ns, mx);
     float inv = 1.f / sum;
-    if (a->L->attn_gate.data) inv *= c->gate[(size_t)t * nh + h]; /* LFM3 output gate */
+    if (a->L->attn_gate.data && !m->q_gate) inv *= c->gate[(size_t)t * nh + h]; /* LFM3 output gate */
     float *o = c->tmp + (size_t)t * qd + h * hd;
     float acc[512];
     memset(acc, 0, sizeof(float) * hd);
@@ -1930,7 +2022,7 @@ static void qk_rows(Context *c, void *arg, int t0, int t1) {
         float *q = c->big + (size_t)t * qkvw;
         float *k = q + qd, *v = q + qd + kvd;
         const int pos = c->pos + t;
-        if (m->q_gate)   /* per head [q | gate]: q into its row, sigmoid(gate) aside */
+        if (m->q_gate == 1)   /* per head [q | gate]: q into its row, sigmoid(gate) aside */
             for (int h = 0; h < m->n_head; h++) {
                 const float *src = c->qg + (size_t)t * 2 * qd + (size_t)h * 2 * hd;
                 float *g = c->gate + (size_t)t * qd + h * hd;
@@ -1938,11 +2030,11 @@ static void qk_rows(Context *c, void *arg, int t0, int t1) {
                 for (int i = 0; i < hd; i++) g[i] = 1.f / (1.f + expf(-src[hd + i]));
             }
         for (int h = 0; h < m->n_head; h++) {
-            rmsnorm(q + h * hd, q + h * hd, L->q_norm, hd, m->eps);
+            if (L->q_norm) rmsnorm(q + h * hd, q + h * hd, L->q_norm, hd, m->eps);   /* MiniCPM5: none */
             rope_neox(q + h * hd, m->n_rot, pos, inv_freq);
         }
         for (int h = 0; h < m->n_kv_head; h++) {
-            rmsnorm(k + h * hd, k + h * hd, L->k_norm, hd, m->eps);
+            if (L->k_norm) rmsnorm(k + h * hd, k + h * hd, L->k_norm, hd, m->eps);
             rope_neox(k + h * hd, m->n_rot, pos, inv_freq);
         }
         KS.f32_to_f16_row(k, c->kc + lbase + (size_t)pos * kvd, kvd);
@@ -1956,11 +2048,12 @@ static void attention_block(Context *c, const Layer *L, int n) {
     const int qkvw = qd + 2 * kvd;
     quantize_rows(c, c->h, n, D, c->hq);
     job_clear(c);
-    if (m->q_gate) job_add_q(c, &L->wq, NULL, c->hq, nbd, n, c->qg, 2 * qd);
+    if (m->q_gate == 1) job_add_q(c, &L->wq, NULL, c->hq, nbd, n, c->qg, 2 * qd);
     else job_add_x(c, &L->wq, c->h, c->hq, n, c->big, qkvw);
     job_add_x(c, &L->wk, c->h, c->hq, n, c->big + qd, qkvw);
     job_add_x(c, &L->wv, c->h, c->hq, n, c->big + qd + kvd, qkvw);
-    if (L->attn_gate.data) job_add_q(c, &L->attn_gate, NULL, c->hq, nbd, n, c->gate, m->n_head);
+    if (m->q_gate == 2) job_add_x(c, &L->attn_gate, c->h, c->hq, n, c->gate, qd);
+    else if (L->attn_gate.data) job_add_q(c, &L->attn_gate, NULL, c->hq, nbd, n, c->gate, m->n_head);
     job_run(c, CAT_ATTN);
     if (L->idx_q.data) {   /* Qwen4's indexer reads the same input (F32: a batch of its own, on the CPU) */
         job_clear(c);
@@ -1972,7 +2065,7 @@ static void attention_block(Context *c, const Layer *L, int n) {
 
     double t0 = time_sec();
     if (L->attn_gate.data)
-        for (int i = 0; i < n * m->n_head; i++) c->gate[i] = 1.f / (1.f + expf(-c->gate[i]));
+        for (int i = 0; i < n * (m->q_gate ? qd : m->n_head); i++) c->gate[i] = 1.f / (1.f + expf(-c->gate[i]));
     par_rows(c, n, qk_rows, (void *)L);
     AttnArgs a = { c, L, n, c->pos };
     pool_run(c->pool, attn_task, &a, n * m->n_head);
@@ -2178,7 +2271,7 @@ static void shared_expert(Context *c, const Layer *L, int n) {
     const int D = c->m->dim;
     swiglu(c, &L->sh_gate, &L->sh_up, &L->sh_down, n, c->tmp);
     for (int t = 0; t < n; t++) {
-        const float g = 1.f / (1.f + expf(-KS.dot_f32(L->sh_inp, c->h + (size_t)t * D, D)));
+        const float g = L->sh_inp ? 1.f / (1.f + expf(-KS.dot_f32(L->sh_inp, c->h + (size_t)t * D, D))) : 1.f;
         const float *s = c->tmp + (size_t)t * D;
         float *o = c->out + (size_t)t * D;
         for (int i = 0; i < D; i++) o[i] += g * s[i];
@@ -2446,6 +2539,7 @@ static void moe_ffn(Context *c, const Layer *L, int layer, int n) {
         }
         if (m->norm_topk && wsum > 0)
             for (int k = 0; k < K; k++) w[k] /= wsum;
+        if (m->exp_scale > 0) for (int k = 0; k < K; k++) w[k] *= m->exp_scale;   /* MiniCPM5: 3.66 */
     }
 
     /* (token, expert) pairs whose expert is cached in VRAM run on the GPU, concurrently
@@ -2577,7 +2671,7 @@ static void moe_ffn(Context *c, const Layer *L, int layer, int n) {
 static int cpu_experts_one(Context *c, const Layer *L, const int *sel, const int *slot, const float *w, float *y) {
     const Model *m = c->m;
     const int D = m->dim, nbd = D / QK_K, K = m->n_expert_used, F = m->ff_exp, nbf = F / QK_K;
-    int idx[8], na = 0;
+    int idx[16], na = 0;
     for (int k = 0; k < K; k++)
         if (slot[k] < 0) idx[na++] = k;
     if (!na) return 0;
@@ -2714,6 +2808,11 @@ static void vk_moe(void *arg, int layer, const float *h, const float *lg, const 
         prefetcher_clear(c->pfq);
         for (int e = 0; e < E; e++) prefetch_expert(c, &m->layers[layer + 1], e);
     }
+    if (!L->is_moe) {   /* MiniCPM5's dense layer: on the GPU, in the shared expert's place */
+        memset(y, 0, sizeof(float) * (size_t)n * D);
+        for (int t = 0; t < n; t++) s[t] = 1.f;
+        return;
+    }
     memcpy(c->h, h, sizeof(float) * (size_t)n * D);
     const float *ah = L->idx_k.data ? vk_q4_attn_in(c->vk, layer) : NULL;
     if (ah) {   /* Qwen4: the indexer's keys of this attention layer, for the CPU's sparse attention later */
@@ -2725,7 +2824,7 @@ static void vk_moe(void *arg, int layer, const float *h, const float *lg, const 
     }
     for (int t = 0; t < n; t++) {   /* the router's logits, then the shared expert's gate */
         memcpy(c->rlog + (size_t)t * E, lg + (size_t)t * (E + 1), sizeof(float) * (size_t)E);
-        s[t] = 1.f / (1.f + expf(-lg[(size_t)t * (E + 1) + E]));
+        s[t] = L->sh_inp ? 1.f / (1.f + expf(-lg[(size_t)t * (E + 1) + E])) : 1.f;   /* MiniCPM5: no gate */
     }
     c->rlog_ready = 1;
     c->pred_lg = pred;
@@ -2903,8 +3002,8 @@ static void forward_token_gpu(Context *c, int token, float *all_logits) {
         }
         memcpy(c->x, gx, sizeof(float) * D);
         memcpy(c->h, gh, sizeof(float) * D);
-        int sel[8], slot[8];
-        float w[8];
+        int sel[16], slot[16];
+        float w[16];
         memcpy(sel, ret, sizeof(int) * K);
         memcpy(slot, ret + K, sizeof(int) * K);
         memcpy(w, ret + 2 * K, sizeof(float) * K);
@@ -2925,7 +3024,7 @@ static void forward_token_gpu(Context *c, int token, float *all_logits) {
             predict_next_experts(c, l);
         }
         if (m->xc) {
-            int es[8], ne = 0;
+            int es[16], ne = 0;
             for (int k = 0; k < K; k++)
                 if (slot[k] < 0) es[ne++] = sel[k];
             experts_need(c, l, es, ne);

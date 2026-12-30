@@ -39,8 +39,9 @@ int think_parse(const char *s, int *budget);
 /* The text that closes the reasoning when the budget runs out. */
 const char *think_close(void);
 /* The chat template family of a model: LFM2 / LFM2.5, LFM3 (XML tool calls), Qwen3.5 / 3.6,
- * Inkling 2 (blocks closed by <|end_message|>, JSON tool calls, a thinking effort level). */
-enum { CHAT_LFM2, CHAT_LFM3, CHAT_QWEN, CHAT_INKLING, CHAT_QWEN4 };
+ * Inkling 2 (blocks closed by <|end_message|>, JSON tool calls, a thinking effort level),
+ * MiniCPM5 (ChatML after a BOS, Qwen's reasoning blocks, kept in the past turns). */
+enum { CHAT_LFM2, CHAT_LFM3, CHAT_QWEN, CHAT_INKLING, CHAT_QWEN4, CHAT_MINICPM };
 /* Qwen3.5 / 3.6 and Qwen4 share the tool call format and the sampling of their model cards */
 #define CHAT_IS_QWEN(f) ((f) == CHAT_QWEN || (f) == CHAT_QWEN4)
 /* Inkling's "Thinking effort level" for a reasoning setting (THINK_OFF / THINK_FULL / tokens): "0", "0.2", "0.7", "0.9" */

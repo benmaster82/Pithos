@@ -538,13 +538,16 @@ void delta_rec(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
 // Groups: n_head q heads, then n_kv_head k/v heads; tokens.
 // C0: hd, q|gate rows (2 qd floats), k|v rows (2 kvd floats), n_head   C1: q norm, k norm, rope (in IN), eps
 // C2: k cache offset of this layer and the first token's position, v cache offset, n_rot, q out (qd rows)
-// C3: gate out (qd rows), qd, kvd
+// C3: gate out (qd rows), qd, kvd, the gates' own rows (qd floats; 0: in the q rows, as above)
+// MiniCPM5: q rows of qd floats, the gates in their own rows, no norms (C1.x = C1.y = NONE)
 [numthreads(256, 1, 1)]
 void qattn_prep(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
     const uint hd = C0.x, nh = C0.w, t = gid.y, g = gid.x, qd = C3.y, kvd = C3.z, nr = C2.z / 2;
-    const bool isq = g < nh;
+    const bool isq = g < nh, sep = C3.w != 0;
     const uint kh = isq ? 0 : g - nh;
-    const uint src = isq ? C0.y + 4 * (t * 2 * qd + g * 2 * hd) : C0.z + 4 * (t * 2 * kvd + kh * hd);
+    const uint src = isq ? (sep ? C0.y + 4 * (t * qd + g * hd) : C0.y + 4 * (t * 2 * qd + g * 2 * hd))
+                         : C0.z + 4 * (t * 2 * kvd + kh * hd);
+    const uint gsrc = sep ? C3.w + 4 * (t * qd + g * hd) : src + 4 * hd;
     const uint nw = isq ? C1.x : C1.y, ro = C1.z + 4 * t * hd;
     float ss = 0;
     for (uint i = li; i < hd; i += 256) {
@@ -553,7 +556,8 @@ void qattn_prep(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
         ss += v * v;
     }
     const float sc = rsqrt(reduce_sum(li, ss) / hd + asfloat(C1.w));
-    for (uint i2 = li; i2 < hd; i2 += 256) hs[i2] *= sc * ldw(nw + 4 * i2);
+    if (nw != 0xffffffffu)
+        for (uint i2 = li; i2 < hd; i2 += 256) hs[i2] *= sc * ldw(nw + 4 * i2);
     GroupMemoryBarrierWithGroupSync();
     for (uint r = li; r < nr; r += 256) {
         const float x0 = hs[r], x1 = hs[r + nr];
@@ -565,7 +569,7 @@ void qattn_prep(uint3 gid : SV_GroupID, uint li : SV_GroupIndex) {
     if (isq) {
         for (uint o = li; o < hd; o += 256) {
             stu(C2.w + 4 * (t * qd + g * hd + o), hs[o]);
-            const float gv = ldu(src + 4 * (hd + o));
+            const float gv = ldu(gsrc + 4 * o);
             stu(C3.x + 4 * (t * qd + g * hd + o), 1 / (1 + exp(-gv)));
         }
     } else {

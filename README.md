@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <b>A dependency-free C inference engine for Liquid AI's LFM2 / LFM2.5 / LFM3 and d1 models, Qwen3.6, Qwen4 and Inkling 2 Mini.</b><br>
+  <b>A dependency-free C inference engine for Liquid AI's LFM2 / LFM2.5 / LFM3 and d1 models, Qwen3.6, Qwen4, Inkling 2 Mini and MiniCPM5.</b><br>
   Terminal chat, an OpenAI-compatible server, a web agent, a terminal agent and a voice, all in one executable.
 </p>
 
@@ -18,6 +18,7 @@
   <a href="#d1-2b-decisions-experimental"><img alt="d1-2B decisions (experimental)" src="https://img.shields.io/badge/decisions-d1--2B%20%28experimental%29-0ea5e9"></a>
   <a href="#qwen36-35b-a3b-experimental"><img alt="Qwen3.6-35B-A3B (experimental)" src="https://img.shields.io/badge/model-Qwen3.6--35B--A3B%20%28experimental%29-6366f1"></a>
   <a href="#qwen4-35b-a3b-experimental"><img alt="Qwen4-35B-A3B (experimental)" src="https://img.shields.io/badge/model-Qwen4--35B--A3B%20%28experimental%29-4f46e5"></a>
+  <a href="#minicpm5-15b-a25b-experimental"><img alt="MiniCPM5-15B-A2.5B (experimental)" src="https://img.shields.io/badge/model-MiniCPM5--15B--A2.5B%20%28experimental%29-2563eb"></a>
   <a href="#inkling-2-mini-experimental"><img alt="Inkling 2 Mini (experimental)" src="https://img.shields.io/badge/model-Inkling%202%20Mini%20%28experimental%29-8b5cf6"></a>
   <a href="#server-and-web-chat"><img alt="OpenAI-compatible API: chat, audio and embeddings" src="https://img.shields.io/badge/API-OpenAI--compatible%20chat%2C%20audio%20%26%20embeddings-6b7280"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-2ea043"></a>
@@ -156,7 +157,7 @@ On Linux / macOS the binary is `build/pithos`, with the same options. For the co
 built on a Windows PC.
 
 ### Downloading the model
-Three models are validated, and Qwen3.6, Inkling 2 Mini and Qwen4 are experimental. Choose by the memory of your computer:
+Three models are validated, and Qwen3.6, Inkling 2 Mini, Qwen4 and MiniCPM5 are experimental. Choose by the memory of your computer:
 
 | Model | Download | RAM | Best for |
 |---|---:|---:|---|
@@ -166,6 +167,7 @@ Three models are validated, and Qwen3.6, Inkling 2 Mini and Qwen4 are experiment
 | [Qwen3.6-35B-A3B](#qwen36-35b-a3b-experimental) (MoE, experimental) | 19.1 GiB | 16 GB | the largest; it runs from disk when it does not fit in RAM, best with a GPU |
 | [Inkling 2 Mini](#inkling-2-mini-experimental) (looped MoE, experimental) | 10.9 GiB | 16 GB | strong at coding and agents for its size; each token runs 48 layers |
 | [Qwen4-35B-A3B](#qwen4-35b-a3b-experimental) (MoE, experimental) | 21.8 GiB in two files | 16 GB | the newest Qwen; 11 of its 21.8 GiB are an n-gram table read a few rows per token |
+| [MiniCPM5-15B-A2.5B](#minicpm5-15b-a25b-experimental) (MoE, experimental) | 8.5 GiB | 12 GB | reasoning and tool calls from a model that fits in RAM: the fastest of the large ones with a GPU |
 
 For speech, [LFM3-Audio-2B](#lfm3-audio-2b-speech-input-and-output-experimental) (experimental,
 1.2 GiB with its audio projector, 4 GB of RAM) transcribes, translates, speaks and holds voice
@@ -574,6 +576,49 @@ BF16; Pithos reads both. On the head of this README in 512-token chunks its perp
 
 `bash build.sh --download-model=qwen4-35b-uncensored` downloads and checks both files.
 
+### MiniCPM5-15B-A2.5B (experimental)
+[openbmb/MiniCPM5-15B-A2.5B](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B) is a mixture of
+experts built for agents on the device: 15 billion parameters, 160 experts of which 16 (plus a shared
+one) work on each token, about 2.5 billion active. Its 28 layers are all attention, with an output
+gate (the attention output times a sigmoid of its own projection of the input); the first layer has a
+dense feed-forward network. It reasons before it answers (`--reasoning off` turns that off) and calls
+tools in its own XML format, which the server turns into OpenAI tool calls, so the web UI, the agent
+and opencode work with it. The Q4_K_M file is 8.5 GiB: the whole model stays in 16 GB of RAM, and the
+disk is read only at the start.
+
+With Vulkan (the default on a discrete GPU) every layer runs on the GPU and the routed experts on the
+CPU, as for the Qwen models; the most used experts also live in the VRAM that is left (about 1,200 of
+the 4,320, 2.4 GB, on a 4 GB GPU), and the GPU computes them while the CPU computes the others.
+
+| MiniCPM5-15B-A2.5B Q4_K_M on the reference laptop (6-core CPU, 16 GB, 4 GB laptop GPU), `--bench 512,128`, warm | Prompt | Generation |
+|---|---:|---:|
+| llama.cpp b12977, CPU only | 42.3 tok/s | 13.5 tok/s |
+| Pithos, CPU only (`--gpu off`) | 36.7–37.0 tok/s | 13.8–14.0 tok/s |
+| llama.cpp b12977, Vulkan, the experts of 8 layers in VRAM (`-ngl 99 -ncmoe 20`, its best on this GPU) | 119.7 tok/s | 19.0 tok/s |
+| **Pithos, Vulkan (default here)** | **69–70 tok/s** | **30.2–31.0 tok/s** |
+
+Two runs each (2026-12-30). llama.cpp reads the prompt faster with the GPU: it sends the experts
+that stay in RAM to the GPU for long prompts, where Pithos computes them on the CPU.
+
+The tokenizer gives the same ids as llama.cpp, the chat template the same text as the model's Jinja
+template (system, tools, reasoning, tool calls and results), and the perplexity matches llama.cpp
+b12977: 5.8446 against 5.8319 on the first 24 KB of this README in 512-token chunks. Greedy answers are
+the same as llama.cpp's on the CPU and with Vulkan.
+
+| | |
+|---|---|
+| File | `MiniCPM5-15B-A2.5B-Q4_K_M.gguf` from [openbmb/MiniCPM5-15B-A2.5B-GGUF](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF) |
+| Size | 9,115,883,936 bytes (8.5 GiB) |
+| SHA-256 | `658e7b698a9ad0a7bd061b9a676a48c5c6acc0cf8bb98e327d6b3c8b306cf523` |
+| License | Apache 2.0 (see the model card) |
+
+On Linux, `bash build.sh --download-model=minicpm5-15b` downloads and checks it; then:
+
+```
+build/pithos -m models/MiniCPM5-15B-A2.5B-Q4_K_M.gguf -i
+build/pithos -m models/MiniCPM5-15B-A2.5B-Q4_K_M.gguf --server --open
+```
+
 ### Inkling 2 Mini (experimental)
 [thinkingmachines/Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) is a looped
 transformer: 24 layers, the middle 12 of which run three times with the same weights, so each token
@@ -921,6 +966,7 @@ bash build.sh --download-model=lfm2.5-1.2b            # a 1.2B dense chat model 
 bash build.sh --download-model=lfm3-1.7b,lfm2.5-24b   # two of them
 bash build.sh --download-model=lfm3-audio-2b          # the speech model and its audio projector (1.2 GiB)
 bash build.sh --download-model=qwen4-35b              # Qwen4, its two files (21.8 GiB)
+bash build.sh --download-model=minicpm5-15b           # MiniCPM5-15B-A2.5B (8.5 GiB)
 bash build.sh --no-install       # build without installing anything (offline/CI)
 bash build.sh --yes --test       # allow missing-package installation without prompting
 bash build.sh --native --jobs 4  # optimize for this CPU; not for distributing binaries
@@ -1811,7 +1857,7 @@ checkpoint and only processes the rest:
 
 | `--gpu` | What runs on the GPU | Best for |
 |---|---|---|
-| `auto` (default) | dense models (LFM3), Qwen3.6 and Inkling 2 Mini: the whole forward pass through Vulkan, on a **discrete NVIDIA GPU** only (Qwen3.6 and Inkling keep their most used experts in VRAM, the others run on the CPU); the LFM2.5 models with experts (24B and 8B), or without such a GPU: OpenCL as below, on a dedicated GPU; otherwise the CPU | not having to choose |
+| `auto` (default) | dense models (LFM3), Qwen3.6, Qwen4, MiniCPM5 and Inkling 2 Mini: the whole forward pass through Vulkan, on a **discrete NVIDIA GPU** only (the Qwen models, MiniCPM5 and Inkling keep their most used experts in VRAM, the others run on the CPU); the LFM2.5 models with experts (24B and 8B), or without such a GPU: OpenCL as below, on a dedicated GPU; otherwise the CPU | not having to choose |
 | `vulkan` | the whole forward pass of dense models, Qwen3.6 and Inkling 2 Mini; the matmuls of the LFM2.5 models with experts (Windows, Linux; experimental) | LFM3, Qwen3.6 and Inkling 2 Mini, fastest measured |
 | `d3d12` | the same through Direct3D 12 (Windows; Xbox in Game mode); for the LFM2.5 models with experts, every step of a token and of a prompt on the GPU but the choice of the experts, which the CPU makes at each layer, computing itself those the GPU does not hold | LFM3 on Windows, the Xbox |
 | `opencl` | hot experts and all dense layers in VRAM, the other experts on the CPU in parallel; on a dedicated GPU with an int8 dot product in hardware, the prompt matmuls and the resident experts of the prompt too | the MoE models (LFM2.5-24B, 8B), fastest measured |
@@ -1857,8 +1903,8 @@ without its reasoning is processed again.
 Any GGUF of the `lfm2` (dense), `lfm2moe` or `lfm3` architecture loads, as long as its tensors use
 the supported formats: Q4_K, Q5_K, Q6_K, Q8_0, Q5_0, Q4_0, Q2_0, NVFP4, IQ1_S, IQ2_XXS, IQ2_XS, IQ2_S,
 IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS, F16, F32. BF16, Q2_K, Q3_K, IQ1_M and MXFP4 are not supported. The
-`qwen35moe` and `inkling2_loop` architectures load too (Qwen3.6, Inkling 2 Mini; the latter also as
-Unsloth's IQ files). GPU acceleration of the LFM models needs Q4_K / Q6_K weights (the Q4_K_M files;
+`qwen35moe`, `qwen4exp`, `minicpm5_moe` and `inkling2_loop` architectures load too (Qwen3.6, Qwen4,
+MiniCPM5, Inkling 2 Mini; the latter also as Unsloth's IQ files). GPU acceleration of the LFM models needs Q4_K / Q6_K weights (the Q4_K_M files;
 a Q4_0 file runs on the CPU): MoE models keep their hot experts and dense layers in VRAM, dense
 models (LFM3, LFM2.5-230M / 350M / VL-450M) all their layers. Validated so far: LFM2.5-24B-A2B,
 LFM2.5-8B-A1B and LFM3-1.7B.
@@ -2138,8 +2184,8 @@ for each of the 30 convolution layers.
 ## Limitations
 Planned improvements, in order of priority, are in [ROADMAP.md](ROADMAP.md).
 
-- Only the `lfm2` / `lfm2moe` / `lfm3` architectures, plus `qwen35moe` and `inkling2_loop`
-  (experimental), and LFM3's decision model d1 with its vision projector. Of the bidirectional
+- Only the `lfm2` / `lfm2moe` / `lfm3` architectures, plus `qwen35moe`, `qwen4exp`, `minicpm5_moe`
+  and `inkling2_loop` (experimental), and LFM3's decision model d1 with its vision projector. Of the bidirectional
   models only LFM2.5-Embedding (one vector a text, on the CPU): not LFM2.5-ColBERT (a vector a
   token) nor the LFM2.5-Encoder fill-mask models, which are refused with a message. Formats: the K-quants Q4_K to Q6_K, Q8_0, Q5_0, Q4_0, NVFP4, the IQ2 / IQ3 / IQ4
   codebooks, F16 and F32; on the GPU, for the LFM models, only Q4_K and Q6_K. With OpenCL only decoding runs on the GPU, and the prompt
