@@ -21,7 +21,7 @@
   <link rel="icon" href="assets/pandora-mark.svg" type="image/svg+xml">
   <link rel="preload" href="assets/fonts/ibm-plex-mono.ttf" as="font" type="font/ttf" crossorigin>
   <link rel="preload" href="assets/fonts/space-grotesk-bold.ttf" as="font" type="font/ttf" crossorigin>
-  <link rel="stylesheet" href="site.css?v=1">
+  <link rel="stylesheet" href="site.css?v=2">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -76,7 +76,7 @@
 
   <div class="grid">
     <article class="model new">
-      <div class="top"><div class="lab"><b>OB</b>OpenBMB</div><span class="badge">new</span></div>
+      <div class="top"><div class="lab"><img src="assets/labs/openbmb.webp" alt="" width="40" height="40">OpenBMB</div><span class="badge">new</span></div>
       <div><h3>MiniCPM5-15B-A2.5B</h3><p class="kind">MoE · 15B, 2.5B active · reasoning and tool calls</p></div>
       <div class="speed"><b>34</b><span>tok/s generation</span></div>
       <dl class="facts"><div><dt>PROMPT</dt><dd>145 tok/s</dd></div><div><dt>FILE</dt><dd>8.5 GiB</dd></div><div><dt>RAM</dt><dd>12 GB</dd></div></dl>
@@ -85,7 +85,7 @@
     </article>
 
     <article class="model">
-      <div class="top"><div class="lab"><b>AC</b>AtomicChat</div><span class="badge">experimental</span></div>
+      <div class="top"><div class="lab"><img src="assets/labs/atomicchat.webp" alt="" width="40" height="40">AtomicChat</div><span class="badge">experimental</span></div>
       <div><h3>Qwen4-35B-A3B Uncensored</h3><p class="kind">Qwen4 without its refusals · MoE · 35B, 3B active</p></div>
       <div class="speed"><b>17.4</b><span>tok/s generation</span></div>
       <dl class="facts"><div><dt>PROMPT</dt><dd>57 tok/s</dd></div><div><dt>FILES</dt><dd>21.6 GiB (2)</dd></div><div><dt>RAM</dt><dd>16 GB</dd></div></dl>
@@ -94,7 +94,7 @@
     </article>
 
     <article class="model">
-      <div class="top"><div class="lab"><b>QW</b>Qwen</div><span class="badge">experimental</span></div>
+      <div class="top"><div class="lab"><img src="assets/labs/qwen.webp" alt="" width="40" height="40">Qwen</div><span class="badge">experimental</span></div>
       <div><h3>Qwen4-35B-A3B</h3><p class="kind">MoE · 35B, 3B active · larger than the RAM</p></div>
       <div class="speed"><b>19</b><span>tok/s generation</span></div>
       <dl class="facts"><div><dt>PROMPT</dt><dd>65 tok/s</dd></div><div><dt>FILES</dt><dd>21.8 GiB (2)</dd></div><div><dt>RAM</dt><dd>16 GB</dd></div></dl>
@@ -103,7 +103,7 @@
     </article>
 
     <article class="model">
-      <div class="top"><div class="lab"><b>QW</b>Qwen</div><span class="badge">experimental</span></div>
+      <div class="top"><div class="lab"><img src="assets/labs/qwen.webp" alt="" width="40" height="40">Qwen</div><span class="badge">experimental</span></div>
       <div><h3>Qwen3.6-35B-A3B</h3><p class="kind">MoE · 35B, 3B active · runs from disk when it must</p></div>
       <div class="speed"><b>22</b><span>tok/s generation</span></div>
       <dl class="facts"><div><dt>PROMPT</dt><dd>90–102 tok/s</dd></div><div><dt>FILE</dt><dd>19.1 GiB</dd></div><div><dt>RAM</dt><dd>16 GB</dd></div></dl>
@@ -112,7 +112,7 @@
     </article>
 
     <article class="model">
-      <div class="top"><div class="lab"><b>TM</b>Thinking Machines</div><span class="badge">experimental</span></div>
+      <div class="top"><div class="lab"><img src="assets/labs/thinkingmachines.webp" alt="" width="40" height="40">Thinking Machines</div><span class="badge">experimental</span></div>
       <div><h3>Inkling 2 Mini</h3><p class="kind">looped MoE · 48 layers per token · code and agents</p></div>
       <div class="speed"><b>9.9</b><span>tok/s generation</span></div>
       <dl class="facts"><div><dt>PROMPT</dt><dd>28 tok/s</dd></div><div><dt>FILE</dt><dd>10.9 GiB</dd></div><div><dt>RAM</dt><dd>16 GB</dd></div></dl>
@@ -121,7 +121,7 @@
     </article>
 
     <article class="model">
-      <div class="top"><div class="lab"><b>LQ</b>Liquid AI</div><span class="badge">reference</span></div>
+      <div class="top"><div class="lab"><img src="assets/labs/liquidai.webp" alt="" width="40" height="40">Liquid AI</div><span class="badge">reference</span></div>
       <div><h3>LFM2.5-24B-A2B</h3><p class="kind">MoE · 24B, 2B active · the deepest answers</p></div>
       <div class="speed"><b>21</b><span>tok/s generation</span></div>
       <dl class="facts"><div><dt>PROMPT</dt><dd>72 tok/s</dd></div><div><dt>FILE</dt><dd>13.5 GiB</dd></div><div><dt>RAM</dt><dd>16 GB</dd></div></dl>
@@ -130,7 +130,7 @@
     </article>
 
     <article class="model">
-      <div class="top"><div class="lab"><b>LQ</b>Liquid AI</div><span class="badge">validated</span></div>
+      <div class="top"><div class="lab"><img src="assets/labs/liquidai.webp" alt="" width="40" height="40">Liquid AI</div><span class="badge">validated</span></div>
       <div><h3>LFM2.5-8B-A1B</h3><p class="kind">MoE · 8B, 1B active · fits in 8 GB of RAM</p></div>
       <div class="speed"><b>49–54</b><span>tok/s generation</span></div>
       <dl class="facts"><div><dt>PROMPT</dt><dd>306–315 tok/s</dd></div><div><dt>FILE</dt><dd>4.8 GiB</dd></div><div><dt>RAM</dt><dd>8 GB</dd></div></dl>
@@ -139,7 +139,7 @@
     </article>
 
     <article class="model">
-      <div class="top"><div class="lab"><b>LQ</b>Liquid AI</div><span class="badge">validated</span></div>
+      <div class="top"><div class="lab"><img src="assets/labs/liquidai.webp" alt="" width="40" height="40">Liquid AI</div><span class="badge">validated</span></div>
       <div><h3>LFM3-1.7B</h3><p class="kind">dense · small and fast · the Xbox One</p></div>
       <div class="speed"><b>83</b><span>tok/s generation</span></div>
       <dl class="facts"><div><dt>PROMPT</dt><dd>330 tok/s</dd></div><div><dt>FILE</dt><dd>1.0 GiB</dd></div><div><dt>RAM</dt><dd>4 GB</dd></div></dl>
